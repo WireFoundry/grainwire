@@ -3,6 +3,9 @@ name: Release
 # A version tag, v0.1.0-preview.1 say, builds, tests and publishes that version of the NuGet packages and of
 # @grainwire/client. The version is in Directory.Build.props and clients/ts/package.json, so the tag goes on a commit
 # that already names it. The clients in other languages have versions of their own and are not released here.
+#
+# Here and in the two workflows it calls, every action is pinned to a commit: a tag such as v4 can be moved, and what these
+# actions touch is published. download-artifact also fails when an artifact is not the one that was uploaded.
 on:
   push:
     tags: ['v*']
@@ -15,7 +18,7 @@ jobs:
   version:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Check that the tag names the version of every package and the newest heading of CHANGELOG.md
         run: |
           version="${GITHUB_REF_NAME#v}"
@@ -52,11 +55,11 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: nuget-packages
           path: artifacts
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: 11.0.x
       - name: Check that every package is there, with its symbols, and nothing else
@@ -69,7 +72,7 @@ jobs:
           ls artifacts | LC_ALL=C sort | diff expected.txt -
       - name: Log in to NuGet
         id: login
-        uses: NuGet/login@v1
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1
         with:
           user: mo.esmp # the nuget.org profile name that owns the policy, not an email address
       # Pushes each .snupkg beside its .nupkg as well.
@@ -85,11 +88,11 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: npm-package
           path: artifacts
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
       # npm trusts a workflow only for a package that exists, so the very first version is published by hand, from this
