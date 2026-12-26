@@ -25,11 +25,8 @@ This work adds two things, both free and open source:
 2. **A live room view**: a web page that an app adds to itself, which lists the active rooms and
    opens one to show its state, its members and what went wrong in it, over an HTTP API.
 
-It is the first step of a larger plan of the owner's: recording and replay sold as a separate
-package, to self-hosted users and in a hosted version. Whether a game server is built on GrainWire in
-a repository of its own is not settled; the proposal is that it is, and that GrainWire stays a
-framework for any kind of room. So the live view speaks of rooms and members, never of games, and a
-chat app is served by it as well as a chess server.
+GrainWire is a framework for any kind of room. So the live view speaks of rooms and members, never of
+games, and a chat app is served by it as well as a chess server.
 
 ## 2. Goals
 
@@ -51,8 +48,8 @@ chat app is served by it as well as a chess server.
 ## 3. Non-goals
 
 - **Changing anything through the page**: no kicking, no closing, no editing of state. Read-only.
-- **Recording, replay, and a problem history that survives a restart.** They belong to the paid
-  package and get their own design. The live view keeps only what is in memory.
+- **Recording, replay, and a problem history that survives a restart.** They are out of scope:
+  they need a store, and the live view keeps only what is in memory.
 - **Sleeping and finished rooms.** A stored room that is not active on any silo is not listed, and
   the page does not wake it. Nor is a room whose saved state cannot be read when it activates: it
   never becomes active. Orleans logs that, and the gateway's requests for it count as `error`.
@@ -63,7 +60,8 @@ chat app is served by it as well as a chess server.
   from the metrics.
 - **Connections and gateways in the page.** They are in the metrics.
 - **Metrics in the TypeScript client.** A browser has no standard place to publish them.
-- **Staff roles, and a log of who looked at what.** They belong to the paid package.
+- **Staff roles, and a log of who looked at what.** They are out of scope. The app's own
+  authorization decides who may open the page (6.7).
 
 ## 4. Anti-goals (failures even if it works)
 
@@ -420,8 +418,8 @@ way.
 
 ### 6.8 The HTTP API
 
-Under the mapped path, JSON, `GET` only, marked `no-store`. Version 1 is part of the path, since a
-hosted version and the paid package are to use the same API.
+Under the mapped path, JSON, `GET` only, marked `no-store`. Version 1 is part of the path, since
+other programs than the page may use the API.
 
 | Path | Returns |
 |---|---|
@@ -484,13 +482,12 @@ How the live view finds its rooms was the decision that shapes the rest.
 | **B. A summary per silo** | This design | A quick list that sorts; stuck and failing rooms show; the metrics share it | A little memory per room; lost with the silo |
 | C. A central database | Every room reports to a store | Sleeping and finished rooms too; survives restarts | A database and extra writes for every user |
 
-**The owner chose B** on 2026-12-16. C's strengths are what the paid package needs, and it brings
-its own store.
+**The owner chose B** on 2026-12-16. What C adds, sleeping and finished rooms and a history
+that survives restarts, is out of scope (3).
 
 ## 8. What the owner decided, and what this design proposes
 
-Decided by the owner: metrics and the live view are free; replay is paid, for self-hosted users and
-in the hosted version; approach B.
+Decided by the owner: metrics and the live view are free and open source; approach B.
 
 Proposed here, and approved with the design on 2026-12-16 (3 and 8 were put to the owner by name):
 
