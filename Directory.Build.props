@@ -26,6 +26,7 @@
     <RepositoryType>git</RepositoryType>
     <PackageTags>orleans;mqtt;realtime;multiplayer;games;chat;rooms</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
     <PackageReleaseNotes>https://github.com/WireFoundry/grainwire/blob/main/CHANGELOG.md</PackageReleaseNotes>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <EmbedUntrackedSources>true</EmbedUntrackedSources>

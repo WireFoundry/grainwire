@@ -12,6 +12,7 @@
     <!-- The page is served from the assembly, under these names; nothing is looked up by a path from a request. -->
     <EmbeddedResource Include="page/**" LogicalName="page/%(RecursiveDir)%(Filename)%(Extension)" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Include="../../assets/icon.png" Pack="true" PackagePath="/" />
     <InternalsVisibleTo Include="GrainWire.Tests" />
   </ItemGroup>
   <!-- This package uses internals of GrainWire.Abstractions, so it depends on exactly its own version of it. -->

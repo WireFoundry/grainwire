@@ -11,6 +11,7 @@
          reference this package, so a silo project needs nothing else to compile its rules rooms. -->
     <ProjectReference Include="../GrainWire.Abstractions/GrainWire.Abstractions.csproj" PrivateAssets="none" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Include="../../assets/icon.png" Pack="true" PackagePath="/" />
     <InternalsVisibleTo Include="GrainWire.Tests" />
   </ItemGroup>
   <!-- This package uses internals of GrainWire.Abstractions, so it depends on exactly its own version of it. -->
