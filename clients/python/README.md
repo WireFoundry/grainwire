@@ -1,6 +1,6 @@
 # grainwire
 
-Python client for [GrainWire](https://github.com/mo-esmp/grainwire): real-time rooms over MQTT, with each room's state
+Python client for [GrainWire](https://github.com/WireFoundry/grainwire): real-time rooms over MQTT, with each room's state
 owned by an Orleans grain on the server. It runs on asyncio, for bots, services, command-line tools and tests.
 
 ```python
@@ -34,7 +34,7 @@ asyncio.run(main())
 The package is not on PyPI yet. Until it is, install it from the repository:
 
 ```bash
-pip install "grainwire @ git+https://github.com/mo-esmp/grainwire.git#subdirectory=clients/python"
+pip install "grainwire @ git+https://github.com/WireFoundry/grainwire.git#subdirectory=clients/python"
 ```
 
 It needs Python 3.11 or later. Its one dependency is [websockets](https://pypi.org/project/websockets/), which has none.
@@ -188,10 +188,10 @@ client that finds that the computer has slept does so by itself.
 
 | Client | Wire protocol | Not in this client yet |
 |---|---|---|
-| 0.1 | [version 1](https://github.com/mo-esmp/grainwire/blob/main/docs/protocol.md) | MessagePack; types written from a [room contract](https://github.com/mo-esmp/grainwire/blob/main/docs/contracts.md) |
+| 0.1 | [version 1](https://github.com/WireFoundry/grainwire/blob/main/docs/protocol.md) | MessagePack; types written from a [room contract](https://github.com/WireFoundry/grainwire/blob/main/docs/contracts.md) |
 
 It runs on Linux, macOS and Windows, on every event loop of asyncio. The client passes the same
-[numbered checks](https://github.com/mo-esmp/grainwire/blob/main/docs/client-conformance.md) as the other GrainWire
+[numbered checks](https://github.com/WireFoundry/grainwire/blob/main/docs/client-conformance.md) as the other GrainWire
 clients. The small part of MQTT 5 it needs is in the package itself.
 
 ## License

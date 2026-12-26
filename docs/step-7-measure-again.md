@@ -3,7 +3,7 @@
 Measured on 29 November 2026, as section 6 ("At the end") of [the GrainWire-on-MqttWire
 design](specs/2026-11-19-grainwire-on-mqttwire-design.md) asks, and written up as its 5.11 asks. The plan was
 [docs/plans/2026-11-29-step-7-measure-again-plan.md](plans/2026-11-29-step-7-measure-again-plan.md); the issue is
-[#10](https://github.com/mo-esmp/grainwire/issues/10).
+[#10](https://github.com/WireFoundry/grainwire/issues/10).
 
 - **New** is the gateway on `MqttWire.Server 0.1.0-preview.3`: `main` at `962ae71`.
 - **Old** is `5fb44b0`, the last commit whose gateway is on MQTTnet 5.2.0.1603 (tag `last-mqttnet-gateway`).

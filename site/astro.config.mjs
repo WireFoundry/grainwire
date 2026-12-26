@@ -26,7 +26,7 @@ export default defineConfig({
       disable404Route: true,
       logo: { src: "./src/assets/mark.svg", alt: "" },
       favicon: "/favicon.svg",
-      social: [{ icon: "github", label: "GitHub", href: "https://github.com/mo-esmp/grainwire" }],
+      social: [{ icon: "github", label: "GitHub", href: "https://github.com/WireFoundry/grainwire" }],
       customCss: ["./src/styles/fonts.css", "./src/styles/docs.css"],
       components: { SocialIcons: "./src/components/DocsLinks.astro", Sidebar: "./src/components/DocsMenu.astro" },
       routeMiddleware: "./src/docs-menu.ts",

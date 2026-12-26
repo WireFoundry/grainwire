@@ -32,4 +32,4 @@ MqttWire is a connection server for MQTT 5 over WebSockets, not a broker. [What 
 - [API reference](/docs/mqttwire/api-reference/): every public type and member
 - [Changelog](/docs/mqttwire/changelog/)
 
-These pages describe MqttWire {version}. They come from the [docs folder](https://github.com/mo-esmp/mqttwire/tree/{ref}/docs) of its own repository.
+These pages describe MqttWire {version}. They come from the [docs folder](https://github.com/WireFoundry/mqttwire/tree/{ref}/docs) of its own repository.

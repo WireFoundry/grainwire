@@ -42,7 +42,7 @@ what it did when the .NET 10 SDK built it, and what the same server does on .NET
   level, except for one p95 of 18 medians.
 - **On .NET 11 a gateway holds about 2.5 KB more for each connection:** 17.4 to 17.6 KB against 14.8 to 15.2 KB. The code
   is the same, and MqttWire measured about 2,000 bytes more for an idle WebSocket connection in ASP.NET Core 11 itself
-  ([its report](https://github.com/mo-esmp/mqttwire/blob/main/docs/bench/2026-11-net11.md)). What the rest is was not
+  ([its report](https://github.com/WireFoundry/mqttwire/blob/main/docs/bench/2026-11-net11.md)). What the rest is was not
   measured.
 - **Bytes allocated are the same on .NET 11,** to 0.8 MB in 144.
 
@@ -100,7 +100,7 @@ and the same four cores as the servers, so part of a difference between the runt
 ## Measured (2026-12-22): MessagePack
 
 A connection can now carry its messages in [MessagePack](rooms.md#the-payload-format) in place of JSON
-([#51](https://github.com/mo-esmp/grainwire/issues/51)). This measures two things: that a connection in JSON costs what
+([#51](https://github.com/WireFoundry/grainwire/issues/51)). This measures two things: that a connection in JSON costs what
 it did before, and what a connection in MessagePack saves and costs.
 
 - **JSON connections cost what they did.** With JSON clients, none of the 18 latency and CPU figures of the branch was

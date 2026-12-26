@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "grainwire"
-version = "0.1.0"
+version = "0.1.0a1"
 description = "Python client for GrainWire: real-time rooms over MQTT, with each room's state owned by an Orleans grain."
 readme = "README.md"
 license = "MIT"
@@ -12,7 +12,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "Mohsen Esmailpour" }]
 keywords = ["realtime", "websocket", "mqtt", "rooms", "games", "asyncio"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 3 - Alpha",
     "Framework :: AsyncIO",
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",
@@ -24,9 +24,9 @@ requires-python = ">=3.11"
 dependencies = ["websockets>=15"]
 
 [project.urls]
-Homepage = "https://github.com/mo-esmp/grainwire"
-Source = "https://github.com/mo-esmp/grainwire/tree/main/clients/python"
-Changelog = "https://github.com/mo-esmp/grainwire/blob/main/clients/python/CHANGELOG.md"
+Homepage = "https://github.com/WireFoundry/grainwire"
+Source = "https://github.com/WireFoundry/grainwire/tree/main/clients/python"
+Changelog = "https://github.com/WireFoundry/grainwire/blob/main/clients/python/CHANGELOG.md"
 
 [dependency-groups]
 dev = ["mypy>=2.0", "pyright>=1.1.400", "pytest>=9.0", "ruff>=0.17"]

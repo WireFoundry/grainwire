@@ -1,6 +1,6 @@
 # grainwire-client
 
-Kotlin and Java client for [GrainWire](https://github.com/mo-esmp/grainwire): real-time rooms over MQTT, with each room's
+Kotlin and Java client for [GrainWire](https://github.com/WireFoundry/grainwire): real-time rooms over MQTT, with each room's
 state owned by an Orleans grain on the server. It runs on Android 7.0 (API 24) and later, and on Java 11 and later.
 
 ```kotlin
@@ -44,7 +44,7 @@ includeBuild("../grainwire/clients/kotlin")
 
 // build.gradle.kts
 dependencies {
-    implementation("dev.grainwire:grainwire-client:0.1.0")
+    implementation("dev.grainwire:grainwire-client:0.1.0-preview.1")
 }
 ```
 
@@ -287,9 +287,9 @@ reconnects. Those come from the client itself, at every level.
 
 | Client | Wire protocol | Not in this client yet |
 |---|---|---|
-| 0.1 | [version 1](https://github.com/mo-esmp/grainwire/blob/main/docs/protocol.md) | MessagePack; types written from a [room contract](https://github.com/mo-esmp/grainwire/blob/main/docs/contracts.md) |
+| 0.1 | [version 1](https://github.com/WireFoundry/grainwire/blob/main/docs/protocol.md) | MessagePack; types written from a [room contract](https://github.com/WireFoundry/grainwire/blob/main/docs/contracts.md) |
 
-The client passes the same [numbered checks](https://github.com/mo-esmp/grainwire/blob/main/docs/client-conformance.md)
+The client passes the same [numbered checks](https://github.com/WireFoundry/grainwire/blob/main/docs/client-conformance.md)
 as the .NET, the TypeScript and the Dart client. The connection is made with the
 [HiveMQ MQTT client](https://github.com/hivemq/hivemq-mqtt-client). It has been tested on the JVM; every build checks that
 it uses nothing newer than Android 7.0, and runs an app that R8 has shrunk.

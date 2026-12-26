@@ -32,9 +32,9 @@ new connection. What survives a reconnect comes from this protocol at every leve
 (section 6), the sequence number, sync, and the history position of the events a room keeps
 (section 5.1).
 
-The gateway's MQTT layer is [MqttWire](https://github.com/mo-esmp/mqttwire). What it implements
+The gateway's MQTT layer is [MqttWire](https://github.com/WireFoundry/mqttwire). What it implements
 of MQTT 5, packet by packet and property by property, is in its
-[mqtt-support.md](https://github.com/mo-esmp/mqttwire/blob/main/docs/mqtt-support.md).
+[mqtt-support.md](https://github.com/WireFoundry/mqttwire/blob/main/docs/mqtt-support.md).
 
 On success, CONNACK carries the user property `gw-player` with the player id the server derived
 from the credentials, and `gw-user-channel` with the value `1` when the gateway gives every

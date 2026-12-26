@@ -1,7 +1,7 @@
 # The .NET client
 
 `GrainWire.Client` joins rooms from any .NET app: a desktop or mobile app, Blazor WebAssembly, a service, a bot or a test.
-It is built on [MqttWire](https://github.com/mo-esmp/mqttwire) and does not depend on Orleans.
+It is built on [MqttWire](https://github.com/WireFoundry/mqttwire) and does not depend on Orleans.
 
 ```csharp
 using GrainWire.Client;
@@ -39,8 +39,7 @@ catch (OutcomeUnknownException)
 dotnet add package GrainWire.Client --prerelease
 ```
 
-The package is not on NuGet yet. Until it is, build it from the repository, as [Getting started](getting-started.md) says. It
-has a build for .NET 10 and one for .NET 11.
+The package has a build for .NET 10 and one for .NET 11.
 
 ## Handlers and threads
 

@@ -25,7 +25,7 @@ let checked = 0;
 for (const [from, page] of pages) {
   for (const link of page.links) {
     if (from === "/404.html" && link === "https://grainwire.dev/404/") continue; // Starlight's canonical link of that page
-    const file = /^https:\/\/github\.com\/mo-esmp\/grainwire\/(?:blob|tree|edit)\/main\/([^#?]+)/.exec(link)?.[1];
+    const file = /^https:\/\/github\.com\/WireFoundry\/grainwire\/(?:blob|tree|edit)\/main\/([^#?]+)/.exec(link)?.[1];
     if (file && !existsSync(path.join(root, decodeURIComponent(file)))) problems.add(`${from} links to ${link}, which is not in the repository.`);
 
     const url = new URL(link, `https://grainwire.dev${from}`);

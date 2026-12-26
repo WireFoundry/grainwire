@@ -431,24 +431,27 @@ public class GatewayTests(GatewayClusterFixture cluster)
             }
         }
 
-        // The count did not drift: once they are gone, the player has exactly two slots again.
-        TestClient? first = null;
-        for (int attempt = 0; first is null; attempt++)
-        {
-            try
-            {
-                first = await TestClient.ConnectAsync(url, "erin");
-            }
-            catch (ConnectRefusedException) when (attempt < 50)
-            {
-                await Task.Delay(100);
-            }
-        }
-
-        await using TestClient firstAgain = first;
-        await using TestClient second = await TestClient.ConnectAsync(url, "erin");
+        // The count did not drift: once they are gone, the player has exactly two slots again. The gateway notices the end
+        // of each connection by itself, so one slot can be free before the other.
+        await using TestClient first = await ConnectOnceASlotIsFree();
+        await using TestClient second = await ConnectOnceASlotIsFree();
         ConnectRefusedException tooMany = await Assert.ThrowsAsync<ConnectRefusedException>(() => TestClient.ConnectAsync(url, "erin"));
         Assert.Equal(MqttClientConnectResultCode.QuotaExceeded, tooMany.Code);
+
+        async Task<TestClient> ConnectOnceASlotIsFree()
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    return await TestClient.ConnectAsync(url, "erin");
+                }
+                catch (ConnectRefusedException) when (attempt < 50)
+                {
+                    await Task.Delay(100);
+                }
+            }
+        }
     }
 
     [Fact]

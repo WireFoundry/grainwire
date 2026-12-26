@@ -1,0 +1,127 @@
+name: Release
+
+# A version tag, v0.1.0-preview.1 say, builds, tests and publishes that version of the NuGet packages and of
+# @grainwire/client. The version is in Directory.Build.props and clients/ts/package.json, so the tag goes on a commit
+# that already names it. The clients in other languages have versions of their own and are not released here.
+#
+# Here and in the two workflows it calls, every action is pinned to a commit: a tag such as v4 can be moved, and what these
+# actions touch is published. download-artifact also fails when an artifact is not the one that was uploaded.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  # First, so that a wrong tag fails in seconds and not after the build.
+  version:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read # to read the environment
+    steps:
+      # The jobs that publish wait for a reviewer of the environment "release". GitHub creates an environment that is
+      # missing, without reviewers, and would publish at once.
+      - name: Check that the environment "release" has a required reviewer
+        run: |
+          reviewers="$(gh api "repos/$GITHUB_REPOSITORY/environments/release" --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]] | length')" || reviewers=0
+          if ! [ "$reviewers" -gt 0 ]; then
+            echo "::error::The environment 'release' does not exist or has no required reviewer. Set one in the repository's settings, under Environments, and run this again."
+            exit 1
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Check that the tag names the version of every package and the newest heading of CHANGELOG.md
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          failed=0
+          check() {
+            if [ "$2" != "$version" ]; then
+              echo "::error::The tag $GITHUB_REF_NAME releases $version, but $1 has '$2'."
+              failed=1
+            fi
+          }
+          check Directory.Build.props "$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props)"
+          check clients/ts/package.json "$(jq -r .version clients/ts/package.json)"
+          check clients/ts/package-lock.json "$(jq -r .version clients/ts/package-lock.json)"
+          check "the newest heading of CHANGELOG.md" "$(sed -n 's/^## //p' CHANGELOG.md | head -n 1)"
+          exit $failed
+
+  # The same builds and tests as for a pull request. What they pack is what is published below.
+  dotnet:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  typescript:
+    needs: version
+    uses: ./.github/workflows/typescript.yml
+
+  # Trusted Publishing, for both registries: GitHub signs a token that names this repository and this workflow, and the
+  # registry accepts it in place of a key, so no secret is stored. The policy on nuget.org and the trusted publisher on
+  # npmjs.com name this file and the environment; renaming either needs both updated. Only the two jobs below may ask for such a token, since
+  # the others run the code of the repository and of its dependencies. They run once the owner has approved the release.
+  nuget:
+    needs: [dotnet, typescript]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: nuget-packages
+          path: artifacts
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: 11.0.x
+      - name: Check that every package is there, with its symbols, and nothing else
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          for package in Abstractions Client Contracts Dashboard Rules Server; do
+            echo "GrainWire.$package.$version.nupkg"
+            echo "GrainWire.$package.$version.snupkg"
+          done | LC_ALL=C sort > expected.txt
+          ls artifacts | LC_ALL=C sort | diff expected.txt -
+      - name: Log in to NuGet
+        id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1
+        with:
+          user: mo.esmp # the nuget.org profile name that owns the policy, not an email address
+      # Pushes each .snupkg beside its .nupkg as well.
+      - name: Publish to NuGet
+        run: dotnet nuget push "artifacts/*.nupkg" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+
+  npm:
+    needs: [dotnet, typescript]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: npm-package
+          path: artifacts
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      # npm trusts a workflow only for a package that exists, so the very first version is published by hand, from this
+      # run's artifact. The job then succeeds when it is run again.
+      - name: Publish to npm
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          status() { curl -sS -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/@grainwire%2fclient$1"; }
+          if [ "$(status "/$version")" = 200 ]; then
+            echo "::notice::@grainwire/client $version is on npm already."
+          elif [ "$(status "")" = 404 ]; then
+            echo "::error::@grainwire/client is not on npm yet, and its first version has to be published by hand: download the artifact npm-package of this run, unzip it, run 'npm publish grainwire-client-$version.tgz', and then run this job again."
+            exit 1
+          else
+            npm publish "./artifacts/grainwire-client-$version.tgz"
+          fi

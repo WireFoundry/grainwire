@@ -1,0 +1,47 @@
+<Project>
+  <!--
+    For the packages that use the internals of GrainWire.Abstractions (InternalsVisibleTo): they work with the
+    GrainWire.Abstractions of their own version and no other. A project reference packs as "this version or later";
+    this makes it exactly this version. An app that mixes versions then hears of it at restore: an error, or the warning NU1608 when
+    it names a later GrainWire.Abstractions itself.
+  -->
+  <Target Name="PinAbstractionsToThisVersion" AfterTargets="_GetProjectReferenceVersions">
+    <ItemGroup>
+      <_PinnedProjectReference Include="@(_ProjectReferencesWithVersions)" Condition="'%(Filename)' == 'GrainWire.Abstractions'">
+        <ProjectVersion>[%(_ProjectReferencesWithVersions.ProjectVersion)]</ProjectVersion>
+      </_PinnedProjectReference>
+      <_ProjectReferencesWithVersions Remove="@(_PinnedProjectReference)" />
+      <_ProjectReferencesWithVersions Include="@(_PinnedProjectReference)" />
+    </ItemGroup>
+  </Target>
+
+  <!--
+    The target above rests on an item and a target that are internal to the pack targets. Should a later SDK rename
+    either, the package would say "this version or later" again, without a word. So the manifest that was written is
+    read back, and the pack fails unless the dependency is the exact version for each target framework. The version is
+    the manifest's own, which NuGet has normalized; build metadata, after "+", is never in a dependency.
+  -->
+  <Target Name="CheckAbstractionsIsPinned" AfterTargets="GenerateNuspec">
+    <ItemGroup>
+      <_PackedManifest Include="@(NuGetPackOutput)"
+                       Condition="'%(Extension)' == '.nuspec' And !$([System.String]::Copy('%(Filename)').EndsWith('.symbols'))" />
+      <_ExpectedFramework Include="$(TargetFrameworks)" />
+    </ItemGroup>
+    <Error Condition="'@(_PackedManifest->Count())' != '1'"
+           Text="Expected one packed manifest and found '@(_PackedManifest)'. See the target CheckAbstractionsIsPinned." />
+    <XmlPeek XmlInputPath="@(_PackedManifest)" Query="//*[local-name()='metadata']/*[local-name()='version']/text()">
+      <Output TaskParameter="Result" PropertyName="_PackedVersion" />
+    </XmlPeek>
+    <XmlPeek XmlInputPath="@(_PackedManifest)" Query="//*[local-name()='dependency'][@id='GrainWire.Abstractions']/@version">
+      <Output TaskParameter="Result" ItemName="_PackedAbstractions" />
+    </XmlPeek>
+    <PropertyGroup>
+      <_PinnedVersion>[$(_PackedVersion.Split('+')[0])]</_PinnedVersion>
+    </PropertyGroup>
+    <ItemGroup>
+      <_PinnedAbstractions Include="@(_PackedAbstractions)" Condition="'%(Identity)' == '$(_PinnedVersion)'" />
+    </ItemGroup>
+    <Error Condition="'@(_PackedAbstractions->Count())' != '@(_ExpectedFramework->Count())' Or '@(_PinnedAbstractions->Count())' != '@(_ExpectedFramework->Count())'"
+           Text="$(PackageId) must depend on exactly its own version of GrainWire.Abstractions, '$(_PinnedVersion)', once for each of '@(_ExpectedFramework)', but its packed manifest says '@(_PackedAbstractions)'. See the target PinAbstractionsToThisVersion." />
+  </Target>
+</Project>

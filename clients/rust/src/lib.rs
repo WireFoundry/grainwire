@@ -1,4 +1,4 @@
-//! The Rust client for [GrainWire](https://github.com/mo-esmp/grainwire): real-time rooms over MQTT, with each room's state
+//! The Rust client for [GrainWire](https://github.com/WireFoundry/grainwire): real-time rooms over MQTT, with each room's state
 //! owned by an Orleans grain on the server.
 //!
 //! [`Client::connect`] makes a client, and [`Client::join`] joins a room. A [`Room`] is what the app does with it, and its

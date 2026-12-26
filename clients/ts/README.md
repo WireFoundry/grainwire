@@ -1,6 +1,6 @@
 # @grainwire/client
 
-Browser client for [GrainWire](https://github.com/mo-esmp/grainwire): real-time rooms over MQTT,
+Browser client for [GrainWire](https://github.com/WireFoundry/grainwire): real-time rooms over MQTT,
 with each room's state owned by an Orleans grain on the server.
 
 ```ts
@@ -47,7 +47,7 @@ your own state in the `on(...)` handlers, and replace it in `onSnapshot`.
 ## Typed rooms
 
 The names and types above (`"moved"`, `Move`) are yours to keep right. When the server declares a
-[room contract](https://github.com/mo-esmp/grainwire/blob/main/docs/contracts.md), its build writes them
+[room contract](https://github.com/WireFoundry/grainwire/blob/main/docs/contracts.md), its build writes them
 as a TypeScript file, and `join` takes the room definition from that file in place of the room type:
 
 ```ts
@@ -197,7 +197,7 @@ and made up for with a snapshot. A server whose highest QoS is below `commandQos
 request at all: `request()`, `join()` and `send()` fail with `NotSentError`.
 
 The wire protocol is documented in
-[docs/protocol.md](https://github.com/mo-esmp/grainwire/blob/main/docs/protocol.md).
+[docs/protocol.md](https://github.com/WireFoundry/grainwire/blob/main/docs/protocol.md).
 
 ## License
 

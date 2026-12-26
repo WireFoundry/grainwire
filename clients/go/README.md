@@ -1,6 +1,6 @@
 # grainwire
 
-Go client for [GrainWire](https://github.com/mo-esmp/grainwire): real-time rooms over MQTT, with each room's state owned by
+Go client for [GrainWire](https://github.com/WireFoundry/grainwire): real-time rooms over MQTT, with each room's state owned by
 an Orleans grain on the server. For services, bots, command-line tools and load tests.
 
 ```go
@@ -192,9 +192,9 @@ slept does so by itself.
 
 | Client | Wire protocol | Not in this client yet |
 |---|---|---|
-| 0.1 | [version 1](https://github.com/mo-esmp/grainwire/blob/main/docs/protocol.md) | MessagePack; types written from a [room contract](https://github.com/mo-esmp/grainwire/blob/main/docs/contracts.md) |
+| 0.1 | [version 1](https://github.com/WireFoundry/grainwire/blob/main/docs/protocol.md) | MessagePack; types written from a [room contract](https://github.com/WireFoundry/grainwire/blob/main/docs/contracts.md) |
 
-The client passes the same [numbered checks](https://github.com/mo-esmp/grainwire/blob/main/docs/client-conformance.md) as
+The client passes the same [numbered checks](https://github.com/WireFoundry/grainwire/blob/main/docs/client-conformance.md) as
 the other GrainWire clients.
 
 ## License

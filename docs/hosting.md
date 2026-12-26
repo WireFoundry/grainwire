@@ -136,7 +136,7 @@ builder.Services.AddOpenTelemetry()
 ```
 
 With separate gateways, the rooms' numbers are per silo and the connections' are per gateway: sum each over its
-hosts. `MqttWire.Server` is the meter of [MqttWire](https://github.com/mo-esmp/mqttwire), which the gateway is built
+hosts. `MqttWire.Server` is the meter of [MqttWire](https://github.com/WireFoundry/mqttwire), which the gateway is built
 on; [Metrics](metrics.md#connections-messages-and-bytes-mqttwires-meter) says how to read it in a GrainWire host.
 
 ## What happens when a process stops

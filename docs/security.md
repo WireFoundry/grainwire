@@ -419,7 +419,7 @@ original is logged.
   ids where your logs are collected: in the collector or the service your logs go to, replace what matches
   `gw-room-[^/\s]+/[^\s,"'\]]+` in the message and in the exception's text, or drop those lines.
 - **Client ids.** GrainWire's lines name connections by their client id, as they are, and so does
-  [MqttWire](https://github.com/mo-esmp/mqttwire), the MQTT server under the gateway, in its own lines. A client id is
+  [MqttWire](https://github.com/WireFoundry/mqttwire), the MQTT server under the gateway, in its own lines. A client id is
   not a secret (see [What GrainWire enforces](#what-grainwire-enforces)), and the same id in both libraries' lines
   lets you follow one connection. The clients make a random one unless the app sets it; do not put anything
   private in one.

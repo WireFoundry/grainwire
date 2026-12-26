@@ -18,4 +18,6 @@
     <InternalsVisibleTo Include="GrainWire.Tests" />
     <InternalsVisibleTo Include="GrainWire.TestHost" />
   </ItemGroup>
+  <!-- This package uses internals of GrainWire.Abstractions, so it depends on exactly its own version of it. -->
+  <Import Project="../PinAbstractions.targets" />
 </Project>

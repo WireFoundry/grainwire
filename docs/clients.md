@@ -21,9 +21,15 @@ These are the lowest versions. For another language, the [wire protocol](protoco
 
 ## Get one
 
-None of the clients is in a package registry yet. The Dart, Python, Go and Rust clients install straight from the
-repository, the Kotlin and Swift clients from a clone of it, and each page above says how. The TypeScript and .NET packages
-you build yourself, as [Getting started](getting-started.md) shows.
+The .NET client is on NuGet and the TypeScript client on npm, both as previews:
+
+```bash
+dotnet add package GrainWire.Client --prerelease
+npm install @grainwire/client
+```
+
+The others are not in a package registry yet. The Dart, Python, Go and Rust clients install straight from the repository, the
+Kotlin and Swift clients from a clone of it, and each page above says how.
 
 ## What every client does
 

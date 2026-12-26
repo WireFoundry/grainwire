@@ -16,7 +16,7 @@ const clone = await mkdtemp(path.join(tmpdir(), "mqttwire-"));
 const git = (...args) => execFileSync("git", ["-C", clone, ...args], { encoding: "utf8" }).trim();
 try {
   git("init", "--quiet");
-  git("fetch", "--quiet", "--depth", "1", "https://github.com/mo-esmp/mqttwire", ref);
+  git("fetch", "--quiet", "--depth", "1", "https://github.com/WireFoundry/mqttwire", ref);
   git("-c", "core.autocrlf=false", "checkout", "--quiet", "FETCH_HEAD");
 
   await rm(out, { recursive: true, force: true });

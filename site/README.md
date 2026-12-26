@@ -24,7 +24,7 @@ npm run e2e        # builds, then runs the browser tests (npx playwright install
 | `scripts/pictures.mjs` | Takes those pictures. After a change to the scene: `npm run build && npm run pictures && npm run build` |
 | `src/content/docs/docs.md`, `src/content/mqttwire.md` | The start pages of the docs, of GrainWire and of MqttWire |
 | `scripts/docs-pages.mjs` | Which files of `/docs`, which clients' READMEs, and which of MqttWire's docs are pages of the site, with their titles and order |
-| `mqttwire` | A copy of MqttWire's docs at one of its releases. Edit them in [their own repository](https://github.com/mo-esmp/mqttwire), not here |
+| `mqttwire` | A copy of MqttWire's docs at one of its releases. Edit them in [their own repository](https://github.com/WireFoundry/mqttwire), not here |
 | `scripts/mqttwire.mjs` | Makes that copy |
 | `src/docs-menu.ts`, `src/components/DocsMenu.astro` | The menu beside the docs: one for each of the two products, and the way between them |
 | `scripts/docs.mjs` | Writes those pages from `/docs`, the clients' READMEs, `CHANGELOG.md` and `site/mqttwire` before each build. Edit those files, not what it writes |
@@ -54,7 +54,7 @@ steps are done once:
    the custom domain.
 3. At the domain's registrar, point `grainwire.dev` to GitHub Pages with four `A` records: `185.199.108.153`,
    `185.199.109.153`, `185.199.110.153` and `185.199.111.153`. Add a `CNAME` record from `www` to
-   `mo-esmp.github.io`.
+   `wirefoundry.github.io`.
 4. In the settings of the repository, under Secrets and variables, Actions, Variables, add `PUBLISH_SITE` with the
    value `true`.
 5. Run the **Site** workflow on `main`. When GitHub has issued the certificate, turn on **Enforce HTTPS** under Pages.
