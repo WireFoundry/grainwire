@@ -7,10 +7,10 @@
 | `main` and the latest 0.x pre-release | Yes |
 | Earlier pre-releases | No |
 
-GrainWire is in preview, and no package has been published yet. `GrainWire.Abstractions`,
-`GrainWire.Server`, `GrainWire.Client` and `@grainwire/client` ship together at one version. A
-fix lands on `main` and is released in the next pre-release of all four; it is not backported to
-an earlier one.
+GrainWire is in preview. The NuGet packages and `@grainwire/client` ship together at one version. A
+fix lands on `main` and is released in the next pre-release of all of them; it is not backported to
+an earlier one. The clients in other languages have versions of their own and are not in a package
+registry yet: their fixes are on `main`.
 
 ## Reporting a Vulnerability
 
@@ -58,13 +58,11 @@ for going live.
 
 What GrainWire leaves to the host, and is not a vulnerability in GrainWire:
 
-- **Authentication.** Validating tokens is the authenticator's job. A token is checked only when
-  a connection is made: a connection that is open stays open after its token expires. A kick
-  (`RoomGrain.Kick`) removes the player from that one room and sends them its closed notice; the
-  connection stays open, and so does its access to the other rooms it has joined. GrainWire has
-  no API that closes a connection, so a host that must cut someone off (at token expiry, for
-  example) kicks them from every room they are in and makes its authenticator refuse their next
-  connect.
+- **Authentication.** Validating tokens is the authenticator's job. It runs only when a connection is made. The gateway
+  closes a connection when its token expires if the authenticator says when that is (`expiresAt`); without it, the
+  connection stays open. A kick (`RoomGrain.Kick`) removes the player from that one room and sends them its closed
+  notice; the connection stays open, and so does its access to the other rooms it has joined. A host that must cut
+  someone off sooner kicks them from every room they are in and makes its authenticator refuse their next connect.
 - **Who may create and join a room.** By default every authenticated player may do both. Decide
   it in `OnCreate`, `OnJoin` and `OnRejoin`, and use unguessable ids for private rooms: anyone who
   knows a room's id can ask to join it.

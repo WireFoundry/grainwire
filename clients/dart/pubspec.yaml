@@ -2,7 +2,7 @@ name: grainwire
 description: >-
   Client for GrainWire, real-time rooms over MQTT backed by Orleans grains. For Flutter, web and servers: ordered
   events, catch-up after a lost connection, presence and safe retries.
-version: 0.1.0
+version: 0.1.0-preview.1
 repository: https://github.com/mo-esmp/grainwire/tree/main/clients/dart
 issue_tracker: https://github.com/mo-esmp/grainwire/issues
 topics: [realtime, multiplayer, mqtt, orleans, rooms]

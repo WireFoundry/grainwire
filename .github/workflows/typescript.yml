@@ -31,6 +31,8 @@ on:
       - 'docs/protocol-golden/**'
       - '.github/workflows/typescript.yml'
   workflow_dispatch:
+  # For release.yml, which publishes the package this workflow uploads.
+  workflow_call:
 
 jobs:
   # The TypeScript client against the test host, once on each runtime.
@@ -64,3 +66,9 @@ jobs:
         working-directory: clients/ts
       - run: npm pack
         working-directory: clients/ts
+      - if: matrix.framework == 'net11.0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-package
+          path: clients/ts/*.tgz
+          if-no-files-found: error

@@ -1,9 +1,13 @@
 # Changelog
 
-## 0.1.0-preview.1 (not yet published)
+## 0.1.0-preview.1
 
-First preview.
+First preview, and the first version on NuGet and npm. What is marked below as new, changed, fixed or breaking is so
+against earlier commits of the repository: no earlier version was published.
 
+- The packages: `GrainWire.Server`, `GrainWire.Rules` and `GrainWire.Dashboard` use internals of `GrainWire.Abstractions`
+  and depend on exactly their own version of it. Mixed versions show at restore, as an error or as the warning NU1608,
+  and not only while the app runs. The source maps of `@grainwire/client` hold their sources.
 - `GrainWire.Abstractions`: `RoomGrain<TState>` with commit-then-publish, rollback, safe retries
   (command de-duplication), per-player ordered events, presence with grace periods, roles,
   private events, kicking, closing, durable deadlines, and optional persistence through any

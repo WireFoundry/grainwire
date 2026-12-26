@@ -44,7 +44,7 @@ includeBuild("../grainwire/clients/kotlin")
 
 // build.gradle.kts
 dependencies {
-    implementation("dev.grainwire:grainwire-client:0.1.0")
+    implementation("dev.grainwire:grainwire-client:0.1.0-preview.1")
 }
 ```
 

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "grainwire"
-version = "0.1.0"
+version = "0.1.0a1"
 description = "Python client for GrainWire: real-time rooms over MQTT, with each room's state owned by an Orleans grain."
 readme = "README.md"
 license = "MIT"
@@ -12,7 +12,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "Mohsen Esmailpour" }]
 keywords = ["realtime", "websocket", "mqtt", "rooms", "games", "asyncio"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 3 - Alpha",
     "Framework :: AsyncIO",
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",

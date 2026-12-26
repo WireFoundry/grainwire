@@ -39,8 +39,7 @@ catch (OutcomeUnknownException)
 dotnet add package GrainWire.Client --prerelease
 ```
 
-The package is not on NuGet yet. Until it is, build it from the repository, as [Getting started](getting-started.md) says. It
-has a build for .NET 10 and one for .NET 11.
+The package has a build for .NET 10 and one for .NET 11.
 
 ## Handlers and threads
 

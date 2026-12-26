@@ -27,7 +27,7 @@ Skills belong in your repository, where everyone who works on it gets them:
 
 ### By hand
 
-This works today for both libraries. Copy the folders you need, here both of GrainWire's for Claude Code:
+Copy the folders you need, here both of GrainWire's for Claude Code:
 
 ```bash
 git clone --depth 1 https://github.com/mo-esmp/grainwire
@@ -49,8 +49,7 @@ dotnet-package-skills install -d .claude/skills
 
 Without `-d` it writes to `.agents/skills`. Run it again after an upgrade.
 
-- **GrainWire** is not on NuGet yet, so copy its skills by hand until then.
-- **MqttWire** has them in the releases after `0.1.0-preview.7`.
+GrainWire has them in every release, MqttWire in those after `0.1.0-preview.7`.
 
 ## What they bring
 
