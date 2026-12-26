@@ -17,7 +17,21 @@ jobs:
   # First, so that a wrong tag fails in seconds and not after the build.
   version:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read # to read the environment
     steps:
+      # The jobs that publish wait for a reviewer of the environment "release". GitHub creates an environment that is
+      # missing, without reviewers, and would publish at once.
+      - name: Check that the environment "release" has a required reviewer
+        run: |
+          reviewers="$(gh api "repos/$GITHUB_REPOSITORY/environments/release" --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]] | length')" || reviewers=0
+          if ! [ "$reviewers" -gt 0 ]; then
+            echo "::error::The environment 'release' does not exist or has no required reviewer. Set one in the repository's settings, under Environments, and run this again."
+            exit 1
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Check that the tag names the version of every package and the newest heading of CHANGELOG.md
         run: |
@@ -46,12 +60,13 @@ jobs:
 
   # Trusted Publishing, for both registries: GitHub signs a token that names this repository and this workflow, and the
   # registry accepts it in place of a key, so no secret is stored. The policy on nuget.org and the trusted publisher on
-  # npmjs.com name this file; renaming it needs both updated. Only the two jobs below may ask for such a token, since
-  # the others run the code of the repository and of its dependencies.
+  # npmjs.com name this file and the environment; renaming either needs both updated. Only the two jobs below may ask for such a token, since
+  # the others run the code of the repository and of its dependencies. They run once the owner has approved the release.
   nuget:
     needs: [dotnet, typescript]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment: release
     permissions:
       id-token: write
     steps:
@@ -85,6 +100,7 @@ jobs:
     needs: [dotnet, typescript]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment: release
     permissions:
       id-token: write
     steps:
