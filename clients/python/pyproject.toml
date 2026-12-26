@@ -24,9 +24,9 @@ requires-python = ">=3.11"
 dependencies = ["websockets>=15"]
 
 [project.urls]
-Homepage = "https://github.com/mo-esmp/grainwire"
-Source = "https://github.com/mo-esmp/grainwire/tree/main/clients/python"
-Changelog = "https://github.com/mo-esmp/grainwire/blob/main/clients/python/CHANGELOG.md"
+Homepage = "https://github.com/WireFoundry/grainwire"
+Source = "https://github.com/WireFoundry/grainwire/tree/main/clients/python"
+Changelog = "https://github.com/WireFoundry/grainwire/blob/main/clients/python/CHANGELOG.md"
 
 [dependency-groups]
 dev = ["mypy>=2.0", "pyright>=1.1.400", "pytest>=9.0", "ruff>=0.17"]

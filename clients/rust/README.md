@@ -1,6 +1,6 @@
 # grainwire
 
-Rust client for [GrainWire](https://github.com/mo-esmp/grainwire): real-time rooms over MQTT, with each room's state owned by
+Rust client for [GrainWire](https://github.com/WireFoundry/grainwire): real-time rooms over MQTT, with each room's state owned by
 an Orleans grain on the server. For services, bots, games, desktop apps and command-line tools, on Tokio.
 
 ```rust,no_run
@@ -40,7 +40,7 @@ match room.request("move", &json!({ "from": "e2", "to": "e4" })).await {
 
 ```toml
 [dependencies]
-grainwire = { git = "https://github.com/mo-esmp/grainwire" }
+grainwire = { git = "https://github.com/WireFoundry/grainwire" }
 ```
 
 It has no release yet, so this takes the newest commit. It needs Rust 1.85 or later and runs on
@@ -188,9 +188,9 @@ computer has slept does so by itself.
 
 | Client | Wire protocol | Not in this client yet |
 |---|---|---|
-| 0.1 | [version 1](https://github.com/mo-esmp/grainwire/blob/main/docs/protocol.md) | MessagePack; types written from a [room contract](https://github.com/mo-esmp/grainwire/blob/main/docs/contracts.md); WebAssembly |
+| 0.1 | [version 1](https://github.com/WireFoundry/grainwire/blob/main/docs/protocol.md) | MessagePack; types written from a [room contract](https://github.com/WireFoundry/grainwire/blob/main/docs/contracts.md); WebAssembly |
 
-The client passes the same [numbered checks](https://github.com/mo-esmp/grainwire/blob/main/docs/client-conformance.md) as
+The client passes the same [numbered checks](https://github.com/WireFoundry/grainwire/blob/main/docs/client-conformance.md) as
 the other GrainWire clients.
 
 ## License

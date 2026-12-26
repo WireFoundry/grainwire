@@ -223,7 +223,7 @@ MqttWire's server carries every connection of the gateway and sees every byte, s
 does not repeat them. A host with a gateway has MqttWire's meter, `MqttWire.Server`, from MqttWire
 `0.1.0-preview.7` on, with nothing to turn on. A silo without a gateway does not have it. The names, the tags and
 the tags' values are MqttWire's, which treats them as a contract;
-[its own page](https://github.com/mo-esmp/mqttwire/blob/main/docs/metrics.md) lists every value and is the
+[its own page](https://github.com/WireFoundry/mqttwire/blob/main/docs/metrics.md) lists every value and is the
 reference. This section says what they mean in a GrainWire host.
 
 | Instrument | Kind, unit | Tags | In a GrainWire host |
@@ -317,9 +317,9 @@ The two are counted at different moments, so they are not equal in every collect
 - **Read rates, not totals.** Messages and bytes are counted only while somebody listens, so a total since the
   process started is not promised.
 - **Two hosts in one process** are mixed by OpenTelemetry, as GrainWire's meters are.
-  [MqttWire's page](https://github.com/mo-esmp/mqttwire/blob/main/docs/metrics.md#two-hosts-in-one-process) has a view
+  [MqttWire's page](https://github.com/WireFoundry/mqttwire/blob/main/docs/metrics.md#two-hosts-in-one-process) has a view
   that keeps them apart.
 - **What they cost.** While nobody listens, nothing is counted and a message costs a check. MqttWire measured both
-  cases ([its page](https://github.com/mo-esmp/mqttwire/blob/main/docs/metrics.md#what-they-cost)).
+  cases ([its page](https://github.com/WireFoundry/mqttwire/blob/main/docs/metrics.md#what-they-cost)).
 
 MqttWire's client reports no metrics, so `GrainWire.Client`'s three counters are all a player's process has.

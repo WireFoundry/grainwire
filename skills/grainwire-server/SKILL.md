@@ -134,7 +134,7 @@ payload then fails the build (`docs/contracts.md`).
 
 ## More
 
-Read only what the task needs, at `https://raw.githubusercontent.com/mo-esmp/grainwire/main/docs/`: `rooms.md`
+Read only what the task needs, at `https://raw.githubusercontent.com/WireFoundry/grainwire/main/docs/`: `rooms.md`
 (everything a room can do), `api-reference.md`, `security.md` (JWT and cookie sign-in, limits), `hosting.md`
 (clusters, separate gateways), `contracts.md`, `rules-services.md`, `metrics.md`, `dashboard.md`. They describe the
 latest source, which can be ahead of the installed package; the XML documentation beside the package's DLL matches it.

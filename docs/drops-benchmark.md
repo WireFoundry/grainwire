@@ -40,7 +40,7 @@ holds them. The reconnect itself would stay. Section 4 has the figures.
 commands they remember. That is about 104 KB per command in rooms of 2, 243 KB in rooms of 50, and about 3.2 MB in
 rooms of 50 that have handled 1,500 commands. At 25 commands a second in 200 rooms, the machine could not keep up,
 and that setting ran at 10 commands a second per room instead. The cause, found afterwards, is the command
-deduplication log that every save rewrites, not the kept history ([#33](https://github.com/mo-esmp/grainwire/pull/33)).
+deduplication log that every save rewrites, not the kept history ([#33](https://github.com/WireFoundry/grainwire/pull/33)).
 
 ## 2. What was measured
 
@@ -274,7 +274,7 @@ allocated 3.2 GB a second and kept the silo at about 3 cores. Busy (50, 5) could
 second, and at 4,000 its rooms fell 25 % behind.
 
 The grid alone could not tell the kept history from the other things that grow with the commands. A trace of the
-silo, made afterwards for [#33](https://github.com/mo-esmp/grainwire/pull/33), found the cause: every save of a
+silo, made afterwards for [#33](https://github.com/WireFoundry/grainwire/pull/33), found the cause: every save of a
 persistent room rewrites its command deduplication log, the ids of each member's commands of the last 10 minutes,
 up to 4,096, as JSON with a type name on every object. The kept history's part of the record is capped at 64
 events or 16 KB. #33 compacts the log. In busy (50, 1) the silo then allocates 756 KB per command, and uses about

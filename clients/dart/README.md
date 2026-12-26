@@ -1,6 +1,6 @@
 # grainwire
 
-Flutter and Dart client for [GrainWire](https://github.com/mo-esmp/grainwire): real-time rooms over MQTT,
+Flutter and Dart client for [GrainWire](https://github.com/WireFoundry/grainwire): real-time rooms over MQTT,
 with each room's state owned by an Orleans grain on the server. It is a plain Dart package: it runs in Flutter
 apps, in the browser, and in Dart servers and command-line programs.
 
@@ -32,7 +32,7 @@ The package is not on pub.dev yet. Until it is, use it from the repository:
 dependencies:
   grainwire:
     git:
-      url: https://github.com/mo-esmp/grainwire.git
+      url: https://github.com/WireFoundry/grainwire.git
       path: clients/dart
 ```
 
@@ -190,13 +190,13 @@ Android, iOS, macOS, Windows, Linux, the web and the Dart VM.
 
 | Client | Wire protocol | Not in this client yet |
 |---|---|---|
-| 0.1 | [version 1](https://github.com/mo-esmp/grainwire/blob/main/docs/protocol.md) | MessagePack; types written from a [room contract](https://github.com/mo-esmp/grainwire/blob/main/docs/contracts.md) |
+| 0.1 | [version 1](https://github.com/WireFoundry/grainwire/blob/main/docs/protocol.md) | MessagePack; types written from a [room contract](https://github.com/WireFoundry/grainwire/blob/main/docs/contracts.md) |
 
-The client passes the same [numbered checks](https://github.com/mo-esmp/grainwire/blob/main/docs/client-conformance.md)
+The client passes the same [numbered checks](https://github.com/WireFoundry/grainwire/blob/main/docs/client-conformance.md)
 as the .NET and the TypeScript client. The connection is made with
 [mqtt5_client](https://pub.dev/packages/mqtt5_client).
 
-[`example/`](https://github.com/mo-esmp/grainwire/tree/main/clients/dart/example) is a small Flutter app that plays the
+[`example/`](https://github.com/WireFoundry/grainwire/tree/main/clients/dart/example) is a small Flutter app that plays the
 chess sample.
 
 ## License

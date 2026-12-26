@@ -61,7 +61,7 @@ TypeScript has the same shape: `connect({ url, token: () => getToken(), onUserCh
 
 ## More
 
-Read only what the task needs, at `https://raw.githubusercontent.com/mo-esmp/grainwire/main/`: `docs/api-reference.md`
+Read only what the task needs, at `https://raw.githubusercontent.com/WireFoundry/grainwire/main/`: `docs/api-reference.md`
 ("The client API": every option, member and error), `docs/guarantees.md`, `docs/contracts.md` (typed rooms for .NET and
 TypeScript), and `clients/<dart|kotlin|swift|python|go|rust>/README.md` for the other clients. They describe the latest
 source, which can be ahead of the installed package; the XML documentation beside the package's DLL matches it.

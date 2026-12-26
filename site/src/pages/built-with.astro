@@ -16,7 +16,7 @@ const apps = [
     text: "Private and group chat in an ordinary ASP.NET app. The database keeps the messages, and rooms carry what happens live: you see who has the chat open, and each message on its way to them.",
     shows: ["Sign-in with a JWT that the API and the live connection share", "Who has the chat open right now, from the room’s own presence", "Unread counts and invites on each user’s own channel", "A Web API that tells open rooms about changes", "History that survives a server restart"] },
 ];
-const run = `git clone https://github.com/mo-esmp/grainwire
+const run = `git clone https://github.com/WireFoundry/grainwire
 cd grainwire/clients/ts
 npm ci && npm run build
 cd ../../samples/Chess/Chess.WebClient

@@ -8,8 +8,8 @@ complete example, a list of what is easy to get wrong, and where to read more.
 |---|---|---|
 | [`grainwire-server`](../skills/grainwire-server/SKILL.md) | `GrainWire.Server` | Writes rooms, hosts them, signs users in, or sends a room a command from the server |
 | [`grainwire-client`](../skills/grainwire-client/SKILL.md) | `GrainWire.Client` | Joins rooms from .NET or TypeScript. It points to the pages of the [other clients](clients.md) |
-| [`mqttwire-server`](https://github.com/mo-esmp/mqttwire/blob/main/skills/mqttwire-server/SKILL.md) | `MqttWire.Server` | Accepts MQTT clients and decides where their messages go |
-| [`mqttwire-client`](https://github.com/mo-esmp/mqttwire/blob/main/skills/mqttwire-client/SKILL.md) | `MqttWire` | Connects to an MQTT 5 server, publishes and subscribes |
+| [`mqttwire-server`](https://github.com/WireFoundry/mqttwire/blob/main/skills/mqttwire-server/SKILL.md) | `MqttWire.Server` | Accepts MQTT clients and decides where their messages go |
+| [`mqttwire-client`](https://github.com/WireFoundry/mqttwire/blob/main/skills/mqttwire-client/SKILL.md) | `MqttWire` | Connects to an MQTT 5 server, publishes and subscribes |
 
 An assistant that supports skills reads the first lines of each, and the rest when your task fits. An app on GrainWire needs
 only the first two: GrainWire uses MqttWire for you.
@@ -30,12 +30,12 @@ Skills belong in your repository, where everyone who works on it gets them:
 Copy the folders you need, here both of GrainWire's for Claude Code:
 
 ```bash
-git clone --depth 1 https://github.com/mo-esmp/grainwire
+git clone --depth 1 https://github.com/WireFoundry/grainwire
 mkdir -p my-app/.claude/skills
 cp -r grainwire/skills/* my-app/.claude/skills/
 ```
 
-For MqttWire, take them from `https://github.com/mo-esmp/mqttwire` in the same way.
+For MqttWire, take them from `https://github.com/WireFoundry/mqttwire` in the same way.
 
 ### From the packages
 
@@ -66,4 +66,4 @@ without. Every assistant could also read the docs on the web. Each case ran only
   [the client](clients.md) you use.
 - **Work on GrainWire itself.** For that, assistants read [`AGENTS.md`](../AGENTS.md).
 
-Is something in a skill wrong or missing? [Open an issue](https://github.com/mo-esmp/grainwire/issues).
+Is something in a skill wrong or missing? [Open an issue](https://github.com/WireFoundry/grainwire/issues).

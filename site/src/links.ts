@@ -1,5 +1,5 @@
-export const repo = "https://github.com/mo-esmp/grainwire";
-export const mqttwire = "https://github.com/mo-esmp/mqttwire";
+export const repo = "https://github.com/WireFoundry/grainwire";
+export const mqttwire = "https://github.com/WireFoundry/mqttwire";
 
 /** The links at the top of every page outside the docs. */
 export const nav = [

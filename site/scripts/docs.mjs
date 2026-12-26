@@ -19,8 +19,8 @@ const kinds = {
   mqttwire: (file) => (files.includes(file) ? "blob" : files.some((other) => other.startsWith(`${file}/`)) ? "tree" : null),
 };
 const products = [
-  { github: "https://github.com/mo-esmp/grainwire", from: root, at: "/docs/", branch: "main", pages, kind: kinds.grainwire },
-  { github: "https://github.com/mo-esmp/mqttwire", from: copy, at: "/docs/mqttwire/", branch: ref, pages: wirePages, kind: kinds.mqttwire },
+  { github: "https://github.com/WireFoundry/grainwire", from: root, at: "/docs/", branch: "main", pages, kind: kinds.grainwire },
+  { github: "https://github.com/WireFoundry/mqttwire", from: copy, at: "/docs/mqttwire/", branch: ref, pages: wirePages, kind: kinds.mqttwire },
 ];
 
 /** The page of the site that a file of a repository is, or undefined. */

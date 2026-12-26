@@ -17,7 +17,7 @@ registry yet: their fixes are on `main`.
 If you discover a security vulnerability, please report it responsibly:
 
 1. **Do not** open a public issue, discussion or pull request.
-2. Use [GitHub's private vulnerability reporting](https://github.com/mo-esmp/grainwire/security/advisories/new).
+2. Use [GitHub's private vulnerability reporting](https://github.com/WireFoundry/grainwire/security/advisories/new).
 3. Include a description of the vulnerability, the version or commit, the part it is in (a room
    grain, the gateway, the .NET client or the browser client), the hosting mode (the gateway
    inside the silo, or separate gateway processes), steps to reproduce (the MQTT packets or the

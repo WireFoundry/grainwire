@@ -41,7 +41,7 @@ against earlier commits of the repository: no earlier version was published.
     delays only the connection it is measuring. And `grainwire.gateway.connection.refusals` no longer counts what an
     authenticator answers after MqttWire has stopped waiting for it (the client left, or 10 seconds passed), which
     MqttWire counts as a timeout or not at all.
-  - The gateway is built on [MqttWire](https://github.com/mo-esmp/mqttwire)'s server
+  - The gateway is built on [MqttWire](https://github.com/WireFoundry/mqttwire)'s server
     (`MqttWire.Server 0.1.0-preview.7`) instead of MQTTnet's. `AddGrainWireGateway()` and `MapGrainWire()`
     keep their signatures; `MapGrainWire()` now adds the WebSocket middleware itself.
     [ADR 0003](docs/adr/0003-mqttwire.md) lists every change below with its reason.
@@ -89,7 +89,7 @@ against earlier commits of the repository: no earlier version was published.
     is not cancelled; reading it later throws `InvalidOperationException`. An authenticator that trusts a cookie must allow only its own origins for
     WebSocket requests: see [Security](docs/security.md#cookies-headers-and-the-signed-in-user).
   - Fixed: a member that joined a room while others joined could miss their presence events, and its client
-    had to ask for a snapshot ([#21](https://github.com/mo-esmp/grainwire/issues/21)). The room may send to a
+    had to ask for a snapshot ([#21](https://github.com/WireFoundry/grainwire/issues/21)). The room may send to a
     member as soon as it has handled the join, which is before its answer is back at the gateway. The gateway
     now puts the connection in the room when it asks, holds what the room sends it meanwhile, and sends that
     behind the join's snapshot and reply. One join takes at most a quarter of `MaxOutgoingQueue` messages and
@@ -135,7 +135,7 @@ against earlier commits of the repository: no earlier version was published.
     Before, it started again on every connect, so a client whose connections were accepted and ended again at
     once reconnected at the shortest delay for ever.
 - `GrainWire.Client`: the .NET client, with the same behaviour as the browser client. Built on
-  [MqttWire](https://github.com/mo-esmp/mqttwire)'s client (`MqttWire 0.1.0-preview.7`), with no Orleans
+  [MqttWire](https://github.com/WireFoundry/mqttwire)'s client (`MqttWire 0.1.0-preview.7`), with no Orleans
   dependency.
   - New: the meter `GrainWire.Client` reports what the client does in the player's process: connections made again
     after one was lost, commands sent again, and syncs sent, each as a counter without tags, for all clients in the
@@ -178,14 +178,14 @@ against earlier commits of the repository: no earlier version was published.
 - Chat sample: the Blazor client has a new look, dark, with a live picture of the user's chats behind the page. An open
   chat shows which members have it open now, from the room's presence. A line marks the messages that came while the
   user was away. A message that could not be sent goes back into the box instead of being lost. A phone shows the list or the chat.
-- The delivery sample ([#23](https://github.com/mo-esmp/grainwire/issues/23)), `samples/Delivery`: dinner by bicycle
+- The delivery sample ([#23](https://github.com/WireFoundry/grainwire/issues/23)), `samples/Delivery`: dinner by bicycle
   through Amsterdam, live on a 3D night map. An order is a room with a customer, a shop and a courier. It shows
   `keep: true` for the steps next to positions that are not kept, a phone caught up after a tunnel and after it was
   removed, history read after a reload, private kept notes, a view for each member, deadlines, two kinds of rooms that
   talk to each other, notices to a person, and tills that answer over HTTP with `IRoomCommands` and an idempotency
   key. The couriers, shops and customers are simulated with the .NET client, and a visitor can take the place of each.
   The streets are an extract of OpenStreetMap in the repository. A TypeScript browser client with Playwright tests.
-- **Room ids are kept out of the logs** ([#44](https://github.com/mo-esmp/grainwire/issues/44)): GrainWire's log lines
+- **Room ids are kept out of the logs** ([#44](https://github.com/WireFoundry/grainwire/issues/44)): GrainWire's log lines
   name a room by its type and a value that stands for its id, `chess/#3f9a1c0e7b2d4a65`, so that whoever reads the
   logs does not learn the ids of private rooms ([Logs](docs/security.md#logs)).
   - `GrainWire.Abstractions`: new `GrainWireLogOptions`, set with `services.Configure<GrainWireLogOptions>(...)` and
@@ -212,7 +212,7 @@ against earlier commits of the repository: no earlier version was published.
   It has a short introduction and sound, which is made in code like the pictures, a simple picture for a slow computer,
   and a desk for the hacker that fits on a phone. It builds few shaders, so that it does not stand still in Safari, and
   a server whose page is not built says how to build it.
-- `GrainWire.Rules`, a new package ([#52](https://github.com/mo-esmp/grainwire/issues/52)): a room whose rules run as
+- `GrainWire.Rules`, a new package ([#52](https://github.com/WireFoundry/grainwire/issues/52)): a room whose rules run as
   an HTTP service in any language ([Rules services](docs/rules-services.md)). A room class is one line,
   `[RoomType("chess")] public sealed class ChessRoom : RulesRoomGrain;`, and `gw.AddRules("chess", rules => ...)`
   sets its service. Every hook and command becomes one `POST` with the room's state; the decision is checked whole
@@ -326,7 +326,7 @@ against earlier commits of the repository: no earlier version was published.
   room cannot read the join data the client sends again after a reconnect, ends for the client with the reason
   `Removed` (`"removed"`) and the room's message, as any rejected rejoin does, and the client does not try it again.
   Before `RoomPayload.As<T>()` rejected such a payload, the client got `handler-error` and rejoined for ever.
-- **Closing a connection when its token expires** ([#46](https://github.com/mo-esmp/grainwire/issues/46)).
+- **Closing a connection when its token expires** ([#46](https://github.com/WireFoundry/grainwire/issues/46)).
   - `GrainWire.Server`: `AuthenticationResult.Success` takes an optional `expiresAt`, read back as the new
     `AuthenticationResult.ExpiresAt`. The gateway closes such a connection with `0xA0` (maximum connect time) and
     the reason string "The token has expired.", at a moment it draws between the expiry and the new option
@@ -345,7 +345,7 @@ against earlier commits of the repository: no earlier version was published.
     DISCONNECT while a write to the client is in progress, and the client then reconnects with its ordinary
     back-off, asking the token provider all the same (`docs/protocol.md`, section 1).
   - The chat sample's authenticator passes the token's expiry, plus the clock skew its validation allows.
-- Commands from server code ([#47](https://github.com/mo-esmp/grainwire/issues/47)):
+- Commands from server code ([#47](https://github.com/WireFoundry/grainwire/issues/47)):
   - `GrainWire.Abstractions`: new `IRoomCommands`. `SendAsync(room, name, data, commandId, incarnation,
     cancellationToken)` sends a room a command from a Web API endpoint, a background job or another grain and
     returns a `RoomCommandResult` (`Status`, `Code`, `Reason`, `Data`, `Incarnation`); `Post(room, name, data)`
@@ -390,7 +390,7 @@ against earlier commits of the repository: no earlier version was published.
     and the latest problems. The list of rooms is now at `#/rooms`. `overview` has `byCommand` for each silo: how often each
     command ran, was refused and failed, and how long it took. The silos count that, whether a dashboard is mapped or
     not; the history is kept by the page alone.
-- A step that runs around every command of a room ([#50](https://github.com/mo-esmp/grainwire/issues/50)), in
+- A step that runs around every command of a room ([#50](https://github.com/WireFoundry/grainwire/issues/50)), in
   `GrainWire.Abstractions`:
   - New hook `RoomGrain.AroundCommand(CommandContext command, Func<CommandContext, Task<object?>> next)`, for
     what every command of a room needs: a limit for each player, a check, an entry in a log. It runs inside the
@@ -415,7 +415,7 @@ against earlier commits of the repository: no earlier version was published.
   - The silo now builds the options of every room type when it starts, so a `ConfigureRoom` callback that throws
     stops the silo then, and no longer the first room of its type.
   See [A step around every command](docs/rooms.md#a-step-around-every-command).
-- A channel for each user ([#48](https://github.com/mo-esmp/grainwire/issues/48)):
+- A channel for each user ([#48](https://github.com/WireFoundry/grainwire/issues/48)):
   - `GrainWire.Abstractions`: new `IRoomCommands.SendToUserAsync(player, name, data, keep, cancellationToken)` and
     `PostToUser(player, name, data, keep)` send one user a notice outside any room. Every connection of that user
     that has its channel open gets it, and nobody else. `SendToUserAsync` returns a `UserNoticeOutcome`: `Sent`,
@@ -451,7 +451,7 @@ against earlier commits of the repository: no earlier version was published.
     it has.
   - Chat sample: the inbox room is gone. The server tells a user about chats they do not have open with
     `PostToUser`, and the Blazor client reads it from `client.User`. The gateway turns `UserChannels` on.
-- Room contracts: a room's commands and events declared once ([#49](https://github.com/mo-esmp/grainwire/issues/49)).
+- Room contracts: a room's commands and events declared once ([#49](https://github.com/WireFoundry/grainwire/issues/49)).
   Optional: strings keep working everywhere, and nothing changes on the wire. See [Room contracts](docs/contracts.md).
   - `GrainWire.Contracts`, a new package with no dependencies: `[RoomContract(roomType, View = ...)]` on an
     interface, and `[RoomCommand(name)]` and `[RoomEvent(name)]` on its methods. A command returns `Task`,
@@ -482,7 +482,7 @@ against earlier commits of the repository: no earlier version was published.
     which the Blazor client had copied from the server and the browser client had written out a third time. The
     server's room, the Blazor client (through a room proxy) and the browser client (through
     `src/chess.contract.ts`) are built against it. `Chess.BridgeServer` and the chat sample stay on strings.
-- MessagePack as an opt-in wire format ([#51](https://github.com/mo-esmp/grainwire/issues/51)). JSON stays the default,
+- MessagePack as an opt-in wire format ([#51](https://github.com/WireFoundry/grainwire/issues/51)). JSON stays the default,
   clients of both formats share a room, and rooms, contracts and rules services do not change. See
   [The payload format](docs/rooms.md#the-payload-format).
   - The protocol: a client asks with `gw-format=msgpack` in the query of the endpoint's URL, and CONNACK carries the user
@@ -521,13 +521,13 @@ against earlier commits of the repository: no earlier version was published.
     `IAuthorizationRequirementData` as raw metadata, in an app without authorization middleware, answers `500` where it
     answers `403` on .NET 10: ASP.NET Core 11 refuses the request first. It is closed on both. See
     [Who may open it](docs/dashboard.md#who-may-open-it).
-- **The protocol has a version** ([#72](https://github.com/mo-esmp/grainwire/issues/72)).
+- **The protocol has a version** ([#72](https://github.com/WireFoundry/grainwire/issues/72)).
   - `GrainWire.Server`: CONNACK carries the new user property `gw-protocol` with the value `1`, the version of
     [the wire protocol](docs/protocol.md) the gateway speaks. No property means version 1 too.
   - `GrainWire.Client` and `@grainwire/client`: a server that names another version is not connected to. The first
     connection fails with a `ConnectException` / `ConnectError` that names both versions; after a reconnect the client
     keeps trying with its back-off, since the next server may speak its version while servers are being updated.
-- **Shared tests for clients** ([#72](https://github.com/mo-esmp/grainwire/issues/72)): ordering traces in
+- **Shared tests for clients** ([#72](https://github.com/WireFoundry/grainwire/issues/72)): ordering traces in
   `docs/protocol-golden/ordering`, and a numbered list of what every client must do in
   [What every client is tested for](docs/client-conformance.md). They showed two faults, both rare:
   - `GrainWire.Client`: fixed: when the snapshot that answers a sync was lost and a late one of an older epoch arrived
@@ -539,7 +539,7 @@ against earlier commits of the repository: no earlier version was published.
     snapshot of an epoch it had never seen, could miss kept events without being told of a gap. It now asks the room
     for them first.
 - `GrainWire.Client` and `@grainwire/client`: three faults in what a client does after a reconnect or a rejoin, found
-  while the client for Dart was reviewed ([#74](https://github.com/mo-esmp/grainwire/issues/74)). They have the numbers
+  while the client for Dart was reviewed ([#74](https://github.com/WireFoundry/grainwire/issues/74)). They have the numbers
   C35 to C37 in [What every client is tested for](docs/client-conformance.md).
   - Fixed: a command whose time ran out while the device slept could be sent again after the reconnect, before its
     deadline was checked. The server remembers a command id for 10 minutes, so after a longer sleep the command could
@@ -551,7 +551,7 @@ against earlier commits of the repository: no earlier version was published.
   - Fixed: a command sent with `Send` / `send` after a reconnect, before the room was joined again, was lost without a
     word. `NotConnectedException` / `NotConnectedError` is now thrown, as it is while there is no connection.
 - `GrainWire.Client` and `@grainwire/client`: faults found while the client for Kotlin was reviewed
-  ([#76](https://github.com/mo-esmp/grainwire/issues/76)).
+  ([#76](https://github.com/WireFoundry/grainwire/issues/76)).
   - Fixed: a command made after a reconnect, before its room was joined again, was sent at once, only
     to be answered `not-joined` and sent again later. It now waits for the room, within its own time limit, as a command
     that already waits for its reply does. When the room turns out to be closed, it fails with `RoomClosedException` /
@@ -567,7 +567,7 @@ against earlier commits of the repository: no earlier version was published.
   - `@grainwire/client`: fixed: a page of the user channel's history that waited for the channel's first snapshot never
     settled when the client was closed. It now fails with `NotConnectedError`.
 - `GrainWire.Client` and `@grainwire/client`: faults found while the client for Swift was reviewed
-  ([#77](https://github.com/mo-esmp/grainwire/issues/77)).
+  ([#77](https://github.com/WireFoundry/grainwire/issues/77)).
   - Fixed: a sync that waited for its reply when the connection ended was sent again on the next connection. Its end
     could then pass for the end of a sync made there. It now ends with its connection: the join after a reconnect brings
     a snapshot anyway.
@@ -575,7 +575,7 @@ against earlier commits of the repository: no earlier version was published.
     when that one offers no user channel, and was tried again each time it was refused. The channel now waits for a
     server that offers it.
 - `GrainWire.Client` and `@grainwire/client`: faults found while the client for Python was reviewed
-  ([#83](https://github.com/mo-esmp/grainwire/issues/83)).
+  ([#83](https://github.com/WireFoundry/grainwire/issues/83)).
   - Changed: `RequestTimeout` / `requestTimeoutMs`, and the time limit of one request, can be 5 minutes at most. A request
     is sent again until its time is up, and a room remembers a command for 10 minutes: with a longer limit, a client that
     was away for that long could make the command run twice. A longer one is refused with an `ArgumentOutOfRangeException`
@@ -584,12 +584,12 @@ against earlier commits of the repository: no earlier version was published.
     `OutcomeUnknownException` / `OutcomeUnknownError`. It failed with `NotConnectedException` / `NotConnectedError`, which
     says that nothing was sent, although the server could have applied it.
 - `GrainWire.Client`: a fault found while the client for Go was reviewed
-  ([#85](https://github.com/mo-esmp/grainwire/issues/85)).
+  ([#85](https://github.com/WireFoundry/grainwire/issues/85)).
   - Fixed: calls to `SyncAsync` that the app had cancelled, and calls to `UserChannel.GetHistoryAsync` that were
     cancelled before the channel's first snapshot, stayed in memory until the sync was over or the snapshot arrived. An
     app that asked again and again with a short time limit could pile them up.
 - `GrainWire.Client`, `@grainwire/client` and the clients for the other languages: a server can no longer make a client
-  keep more than a known amount of memory ([#90](https://github.com/mo-esmp/grainwire/issues/90)). One option decides it,
+  keep more than a known amount of memory ([#90](https://github.com/WireFoundry/grainwire/issues/90)). One option decides it,
   `MaxIncomingMessageBytes` / `maxIncomingMessageBytes`, 1 MiB by default.
   [What a server can make a client keep](docs/security.md#what-a-server-can-make-a-client-keep) has the limits, which are
   the same in every client. Two have the numbers C42 and C43 in
@@ -607,25 +607,25 @@ against earlier commits of the repository: no earlier version was published.
     with `NotSentError`. They were all kept in memory. The client's own messages, a join say, have as many places again.
   - `@grainwire/client`: fixed: a presence event with a status that the client does not know showed the member with that
     status, of any size. The member is online then, as in the other clients.
-- **A client for Flutter and Dart** ([#74](https://github.com/mo-esmp/grainwire/issues/74)): the package `grainwire` in
+- **A client for Flutter and Dart** ([#74](https://github.com/WireFoundry/grainwire/issues/74)): the package `grainwire` in
   [`clients/dart`](clients/dart/README.md), for Android, iOS, desktop, the web and Dart servers. It does what the other
   clients do, over JSON, and has `pause()` and `resume()` for apps that go to the background. It has a version and a
   [changelog](clients/dart/CHANGELOG.md) of its own, and is not on pub.dev yet.
-- **A client for Kotlin and Java** ([#76](https://github.com/mo-esmp/grainwire/issues/76)): the package
+- **A client for Kotlin and Java** ([#76](https://github.com/WireFoundry/grainwire/issues/76)): the package
   `dev.grainwire:grainwire-client` in [`clients/kotlin`](clients/kotlin/README.md), for Android 7.0 and later and for the
   JVM. It does what the Dart client does, and `GrainWireAsyncClient` offers it to Java with futures and listeners. It has
   a version and a [changelog](clients/kotlin/CHANGELOG.md) of its own, and is not on Maven Central yet.
-- **A client for Swift** ([#77](https://github.com/mo-esmp/grainwire/issues/77)): the package `GrainWire` in
+- **A client for Swift** ([#77](https://github.com/WireFoundry/grainwire/issues/77)): the package `GrainWire` in
   [`clients/swift`](clients/swift/README.md), for iOS 18 and macOS 15 and later, and for Linux. It does what the Dart and
   the Kotlin client do. It has a version and a [changelog](clients/swift/CHANGELOG.md) of its own, and is not published yet.
-- **A client for Python** ([#83](https://github.com/mo-esmp/grainwire/issues/83)): the package `grainwire` in
+- **A client for Python** ([#83](https://github.com/WireFoundry/grainwire/issues/83)): the package `grainwire` in
   [`clients/python`](clients/python/README.md), for Python 3.11 and later, on asyncio. It does what the Dart, the Kotlin and
   the Swift client do. It has a version and a [changelog](clients/python/CHANGELOG.md) of its own, and is not on PyPI yet.
-- **A client for Go** ([#85](https://github.com/mo-esmp/grainwire/issues/85)): the module
+- **A client for Go** ([#85](https://github.com/WireFoundry/grainwire/issues/85)): the module
   `github.com/mo-esmp/grainwire/clients/go` in [`clients/go`](clients/go/README.md), for Go 1.26 and later. It does what the
   Dart, the Kotlin, the Swift and the Python client do. It has a version and a [changelog](clients/go/CHANGELOG.md) of its
   own, and has no release yet.
-- **A client for Rust** ([#86](https://github.com/mo-esmp/grainwire/issues/86)): the crate `grainwire` in
+- **A client for Rust** ([#86](https://github.com/WireFoundry/grainwire/issues/86)): the crate `grainwire` in
   [`clients/rust`](clients/rust/README.md), for Rust 1.85 and later, on Tokio. It does what the Dart, the Kotlin, the Swift,
   the Python and the Go client do. It has a version and a [changelog](clients/rust/CHANGELOG.md) of its own, and is not on
   crates.io yet.

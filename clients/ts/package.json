@@ -6,11 +6,11 @@
   "author": "Mohsen Esmailpour",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/mo-esmp/grainwire.git",
+    "url": "git+https://github.com/WireFoundry/grainwire.git",
     "directory": "clients/ts"
   },
-  "homepage": "https://github.com/mo-esmp/grainwire/tree/main/clients/ts#readme",
-  "bugs": "https://github.com/mo-esmp/grainwire/issues",
+  "homepage": "https://github.com/WireFoundry/grainwire/tree/main/clients/ts#readme",
+  "bugs": "https://github.com/WireFoundry/grainwire/issues",
   "keywords": [
     "grainwire",
     "mqtt",

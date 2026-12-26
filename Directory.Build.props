@@ -21,12 +21,12 @@
     <Authors>Mohsen Esmailpour</Authors>
     <Copyright>Copyright (c) 2026 Mohsen Esmailpour</Copyright>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <PackageProjectUrl>https://github.com/mo-esmp/grainwire</PackageProjectUrl>
-    <RepositoryUrl>https://github.com/mo-esmp/grainwire</RepositoryUrl>
+    <PackageProjectUrl>https://github.com/WireFoundry/grainwire</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/WireFoundry/grainwire</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageTags>orleans;mqtt;realtime;multiplayer;games;chat;rooms</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageReleaseNotes>https://github.com/mo-esmp/grainwire/blob/main/CHANGELOG.md</PackageReleaseNotes>
+    <PackageReleaseNotes>https://github.com/WireFoundry/grainwire/blob/main/CHANGELOG.md</PackageReleaseNotes>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <EmbedUntrackedSources>true</EmbedUntrackedSources>
     <IncludeSymbols>true</IncludeSymbols>

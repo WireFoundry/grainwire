@@ -1,7 +1,7 @@
 # The .NET client
 
 `GrainWire.Client` joins rooms from any .NET app: a desktop or mobile app, Blazor WebAssembly, a service, a bot or a test.
-It is built on [MqttWire](https://github.com/mo-esmp/mqttwire) and does not depend on Orleans.
+It is built on [MqttWire](https://github.com/WireFoundry/mqttwire) and does not depend on Orleans.
 
 ```csharp
 using GrainWire.Client;

@@ -1,6 +1,6 @@
 # GrainWire for Swift
 
-Swift client for [GrainWire](https://github.com/mo-esmp/grainwire): real-time rooms over MQTT, with each room's state owned
+Swift client for [GrainWire](https://github.com/WireFoundry/grainwire): real-time rooms over MQTT, with each room's state owned
 by an Orleans grain on the server. It runs on iOS 18, macOS 15 and later, and on Linux.
 
 ```swift
@@ -236,9 +236,9 @@ The client adds about 4.7 MB to an iOS app, which is 1.7 MB to download.
 
 | Client | Wire protocol | Not in this client yet |
 |---|---|---|
-| 0.1 | [version 1](https://github.com/mo-esmp/grainwire/blob/main/docs/protocol.md) | MessagePack; types written from a [room contract](https://github.com/mo-esmp/grainwire/blob/main/docs/contracts.md) |
+| 0.1 | [version 1](https://github.com/WireFoundry/grainwire/blob/main/docs/protocol.md) | MessagePack; types written from a [room contract](https://github.com/WireFoundry/grainwire/blob/main/docs/contracts.md) |
 
-The client passes the same [numbered checks](https://github.com/mo-esmp/grainwire/blob/main/docs/client-conformance.md)
+The client passes the same [numbered checks](https://github.com/WireFoundry/grainwire/blob/main/docs/client-conformance.md)
 as the .NET, the TypeScript, the Dart and the Kotlin client. The connection is made with
 [SwiftNIO](https://github.com/apple/swift-nio), and the client brings the small part of MQTT 5 it needs itself.
 

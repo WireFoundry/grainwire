@@ -46,4 +46,4 @@ Working with a coding assistant? Give it the [agent skills](/docs/agent-skills/)
 
 GrainWire's connections run on MqttWire, an MQTT 5 server and client that also works alone. [Its docs](/docs/mqttwire/) are here too.
 
-These pages come from the [docs folder](https://github.com/mo-esmp/grainwire/tree/main/docs) of the repository and the READMEs of its clients, and describe its main branch.
+These pages come from the [docs folder](https://github.com/WireFoundry/grainwire/tree/main/docs) of the repository and the READMEs of its clients, and describe its main branch.
