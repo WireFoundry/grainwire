@@ -270,6 +270,24 @@ are the ones a member gets: the handler's own code or `rejected`, `forbidden`, `
 | `Server` | Server code, through `IRoomCommands`. |
 | `Any` | Both. |
 
+### Events for the server
+
+**Not usable yet.** The types are there to compile against. `SendToServer` throws `NotSupportedException`, and no host
+registers `IRoomEvents`.
+
+A room will tell server code what has changed with `SendToServer(topic, name, data)`, and `IRoomEvents` will subscribe
+to one topic of one room.
+[The design](specs/2026-12-27-room-events-for-server-code-amendment-design.md) says what is promised, how to recover
+from a loss, and the limits.
+
+| Type | Purpose |
+|---|---|
+| `IRoomEvents` | `SubscribeAsync(room, incarnation, topic, cancellationToken)` returns a `RoomEventSubscription` once the room has confirmed it. |
+| `RoomEventSubscription` | `ReadAllAsync(cancellationToken)` gives the events until the subscription ends, to one reader at a time. `End` says why it ended, `DisposeAsync()` ends it. |
+| `RoomServerEvent` | `Room`, `Incarnation`, `Topic`, `Name` and `Data` (a `RoomPayload`). |
+| `RoomEventsEnd` | `Disposed`, `Overflow` (the reader was too slow), `Interrupted` (events may be missing) or `RoomClosed`. After `Overflow` and `Interrupted`, subscribe again and then read the room. |
+| `RoomEventsRefusedException` | There is no subscription. `Code` is `room-not-found`, `stale-room` or `too-many-subscriptions`. |
+
 ## The client API
 
 The clients do the same work: connect, join rooms, deliver events in order, catch up after a

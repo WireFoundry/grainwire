@@ -7,6 +7,15 @@
   run yet, is no longer reported as refused when only one of its copies was, a command for a room that was created again
   does not end the new one, and a limit of the gateway that passes ends no room. It takes `websockets` 15 to 17. See its
   [changelog](clients/python/CHANGELOG.md).
+- `GrainWire.Abstractions`: the contract of a room's events for server code. It is not usable yet: `SendToServer` throws
+  `NotSupportedException`, and no host registers `IRoomEvents`.
+  - New: `RoomGrain.SendToServer(topic, name, data)`, `IRoomEvents.SubscribeAsync(room, incarnation, topic)`,
+    `RoomEventSubscription`, `RoomServerEvent`, `RoomEventsEnd` and `RoomEventsRefusedException`. A room will tell server
+    code what has changed, after its commit and only what it sends to a topic. See
+    [the design](docs/specs/2026-12-27-room-events-for-server-code-amendment-design.md). A room that already has a method
+    `SendToServer` with the same parameters gets the compiler warning CS0108.
+  - Fixed: `RoomAddress.IsValidSegment` accepted a name that ends with a line break. Server code could so name a room or
+    a command that no client can.
 
 ## 0.1.0-preview.1
 
