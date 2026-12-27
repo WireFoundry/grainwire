@@ -187,3 +187,33 @@ def test_a_run_with_a_failure_or_without_a_test_that_passed_is_no_result(tmp_pat
 
     with pytest.raises(PackagingError, match=r"\d tests passed, \d failed and \d had an error"):
         package_wheel.count_tests(report)
+
+
+def test_only_a_repository_without_changes_has_a_commit_to_record(tmp_path: Path) -> None:
+    def git(*arguments: str) -> str:
+        identity = ("-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false")
+        return package_wheel.run("git", *identity, *arguments, cwd=tmp_path, capture=True)
+
+    file = tmp_path / "file.ts"
+    git("init", "--quiet")
+    (tmp_path / ".gitattributes").write_text("*.ts text eol=lf\n", "utf-8")
+    file.write_bytes(b"one\ntwo\n")
+    git("add", ".")
+    git("commit", "--quiet", "--message", "First.")
+    commit = git("rev-parse", "HEAD").strip()
+
+    # As the build on Windows leaves it.
+    file.write_bytes(b"one\r\ntwo\r\n")
+    assert package_wheel.clean_commit(tmp_path) == commit
+
+    file.write_bytes(b"one\nthree\n")
+    with pytest.raises(PackagingError, match=r"file\.ts"):
+        package_wheel.clean_commit(tmp_path)
+    git("add", ".")
+    with pytest.raises(PackagingError, match=r"file\.ts"):
+        package_wheel.clean_commit(tmp_path)
+
+    git("reset", "--quiet", "--hard")
+    (tmp_path / "new.ts").write_text("", "utf-8")
+    with pytest.raises(PackagingError, match=r"new\.ts"):
+        package_wheel.clean_commit(tmp_path)

@@ -294,11 +294,15 @@ def count_tests(report: Path) -> tuple[int, int]:
     return passed, skipped
 
 
-def clean_commit() -> str:
+def clean_commit(repository: Path = REPOSITORY) -> str:
     """The commit of the repository, which has to be all there is in it."""
-    if changed := run("git", "status", "--porcelain", cwd=REPOSITORY, capture=True).strip():
-        raise PackagingError(f"Commit these changes first, since the record names the commit:\n{changed}")
-    return run("git", "rev-parse", "HEAD", cwd=REPOSITORY, capture=True).strip()
+    # Not git status, which also names a file that differs in its line endings only: on Windows the build of the test
+    # host writes one of the committed files with others.
+    changed = run("git", "diff", "HEAD", "--name-only", cwd=repository, capture=True)
+    changed += run("git", "ls-files", "--others", "--exclude-standard", cwd=repository, capture=True)
+    if changed:
+        raise PackagingError(f"Commit these files first, since the record names the commit:\n{changed.rstrip()}")
+    return run("git", "rev-parse", "HEAD", cwd=repository, capture=True).strip()
 
 
 def gateway_version() -> str:
