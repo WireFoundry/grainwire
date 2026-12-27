@@ -135,9 +135,9 @@ cross a network that way. To let others in:
 - **HTTPS in front of it**, from the host or a proxy that lets WebSockets through on `/mqtt` and cuts no connection that
   is quiet for a minute. The page then connects with `wss://` by itself.
 - **A limit for everyone together.** Anyone can make up a secret, so the limits for each player hold nobody back.
-  `Nightjar__MaxConnections` (1,000 unless set) is how many players the server takes, and
-  `Nightjar__MaxTotalOutgoingBytes` (64 MiB) what may wait for all of them on slow networks. Who comes when it is full is
-  told to try again later.
+  `Nightjar__MaxConnections` (1,000 unless set) is how many players the server takes. Up to 100 more may be connected
+  without being let in yet. `Nightjar__MaxTotalOutgoingBytes` (64 MiB) is what may wait for all of them on slow
+  networks. Who comes when it is full is told to try again later.
 - **A limit for the heists.** `Nightjar__MaxHeists` (500 unless set) is how many there can be at once, and a connection is
   in one of them at most.
 - **A limit for each address.** `Nightjar__MaxConnectionsPerAddress` (50 unless set) keeps one visitor from taking all the

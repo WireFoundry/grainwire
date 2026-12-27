@@ -54,12 +54,40 @@ public sealed class NightjarAddressLimitTests(NightjarAddressLimitTests.ProxiedS
         }
     }
 
-    private async Task<ClientWebSocket> OpenAsync(string address)
+    [Fact]
+    public async Task Connections_that_never_say_who_they_are_are_limited_over_all_addresses_together()
+    {
+        await using SilentServer small = new();
+        await small.InitializeAsync();
+        List<ClientWebSocket> silent = [];
+        try
+        {
+            // One player and a hundred spare ones, each from an address of its own.
+            for (int i = 0; i < 101; i++)
+            {
+                silent.Add(await OpenAsync($"203.0.113.{i}", small.MqttUrl));
+            }
+
+            Assert.Equal(HttpStatusCode.TooManyRequests, await RefusalOf("198.51.100.1", small.MqttUrl));
+            using HttpClient browser = new();
+            using HttpResponseMessage page = await browser.GetAsync(small.PageUrl);
+            Assert.NotEqual(HttpStatusCode.TooManyRequests, page.StatusCode);
+
+            silent[0].Abort();
+            (await OpenOnceThereIsRoomAsync("198.51.100.1", small.MqttUrl)).Dispose();
+        }
+        finally
+        {
+            silent.ForEach(socket => socket.Dispose());
+        }
+    }
+
+    private async Task<ClientWebSocket> OpenAsync(string address, string? url = null)
     {
         ClientWebSocket socket = new();
         try
         {
-            await ConnectAsync(socket, address);
+            await ConnectAsync(socket, address, url);
             return socket;
         }
         catch
@@ -69,31 +97,31 @@ public sealed class NightjarAddressLimitTests(NightjarAddressLimitTests.ProxiedS
         }
     }
 
-    private async Task<HttpStatusCode> RefusalOf(string address)
+    private async Task<HttpStatusCode> RefusalOf(string address, string? url = null)
     {
         using ClientWebSocket socket = new();
-        await Assert.ThrowsAsync<WebSocketException>(() => ConnectAsync(socket, address));
+        await Assert.ThrowsAsync<WebSocketException>(() => ConnectAsync(socket, address, url));
         return socket.HttpStatusCode;
     }
 
-    private async Task ConnectAsync(ClientWebSocket socket, string address)
+    private async Task ConnectAsync(ClientWebSocket socket, string address, string? url)
     {
         socket.Options.AddSubProtocol("mqtt");
         socket.Options.SetRequestHeader("X-Forwarded-For", address);
         socket.Options.CollectHttpResponseDetails = true;
         using CancellationTokenSource bound = new(TimeSpan.FromSeconds(15));
-        await socket.ConnectAsync(new Uri(server.MqttUrl), bound.Token);
+        await socket.ConnectAsync(new Uri(url ?? server.MqttUrl), bound.Token);
     }
 
     /// <summary>The server notices a moment later that a connection has ended.</summary>
-    private async Task<ClientWebSocket> OpenOnceThereIsRoomAsync(string address)
+    private async Task<ClientWebSocket> OpenOnceThereIsRoomAsync(string address, string? url = null)
     {
         using CancellationTokenSource bound = new(TimeSpan.FromSeconds(15));
         while (true)
         {
             try
             {
-                return await OpenAsync(address);
+                return await OpenAsync(address, url);
             }
             catch (WebSocketException)
             {
@@ -109,5 +137,14 @@ public sealed class NightjarAddressLimitTests(NightjarAddressLimitTests.ProxiedS
 
         protected override void Configure(WebApplicationBuilder builder) =>
             builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["Nightjar:MaxConnectionsPerAddress"] = "2" });
+    }
+
+    /// <summary>The server of the sample, for one player.</summary>
+    private sealed class SilentServer : NightjarServerFixture
+    {
+        protected override string[] Arguments => ["--ForwardedHeaders_Enabled", "true"];
+
+        protected override void Configure(WebApplicationBuilder builder) =>
+            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["Nightjar:MaxConnections"] = "1" });
     }
 }

@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Threading.RateLimiting;
 using GrainWire;
 using GrainWire.Server;
+using Microsoft.AspNetCore.RateLimiting;
 using NightjarSample.Server.Heist;
 
 namespace NightjarSample.Server;
@@ -38,6 +39,7 @@ public static class NightjarServerHost
             }));
         });
 
+        int maxConnections = config.GetValue("Nightjar:MaxConnections", 1000);
         builder.Services.AddSingleton(new HeistPlaces(config.GetValue("Nightjar:MaxHeists", 500)));
 
         // Before the gateway, which otherwise brings its own for development, where a player is who they say they are.
@@ -49,7 +51,7 @@ public static class NightjarServerHost
 
             // Anyone can make up a secret, so the limits for each player hold nobody back: these two are for all of them
             // together. A new player who finds the server full is told so, and those who play are not disturbed.
-            gateway.MaxConnections = config.GetValue("Nightjar:MaxConnections", 1000);
+            gateway.MaxConnections = maxConnections;
             gateway.MaxTotalOutgoingBytes = config.GetValue("Nightjar:MaxTotalOutgoingBytes", 64L * 1024 * 1024);
         });
 
@@ -71,6 +73,18 @@ public static class NightjarServerHost
                         ReplenishmentPeriod = TimeSpan.FromMinutes(1),
                         QueueLimit = 0,
                     }))));
+
+            // The gateway counts a connection once it knows the player. This counts every open one, from all addresses
+            // together, so that those who never say who they are cannot fill the memory. The spare ones are for
+            // players whom the gateway tells that the server is full.
+            limiter.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, bool>(context =>
+                context.GetEndpoint()?.Metadata.GetMetadata<EnableRateLimitingAttribute>() is null
+                    ? RateLimitPartition.GetNoLimiter(false)
+                    : RateLimitPartition.GetConcurrencyLimiter(true, _ => new ConcurrencyLimiterOptions
+                    {
+                        PermitLimit = maxConnections + SpareConnections,
+                        QueueLimit = 0,
+                    }));
         });
 
         WebApplication app = builder.Build();
@@ -97,6 +111,9 @@ public static class NightjarServerHost
     }
 
     private const string PerAddress = "per-address";
+
+    /// <summary>How many connections may be open beyond <c>Nightjar:MaxConnections</c>, all without a player.</summary>
+    private const int SpareConnections = 100;
 
     /// <summary>
     /// What counts as one visitor: an IPv4 address, or the /64 network of an IPv6 address, all of which one household has.
