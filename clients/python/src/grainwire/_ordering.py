@@ -142,9 +142,14 @@ class OrderingEngine:
         before them, and stays there until a snapshot's catch-up has brought them again."""
         self._not_given_from = start if self._not_given_from is None else min(start, self._not_given_from)
 
-    def expect_baseline(self, now: int) -> None:
-        """Call when a snapshot should have arrived (after a successful join) but may have been lost."""
-        if not self.is_ready and self._waiting_since is None:
+    def expect_baseline(self, now: int, ri: str | None = None) -> None:
+        """Call when a snapshot should have arrived (after a successful join) but may have been lost.
+
+        :param ri: The incarnation the server says the client is in now, when it named one. A client that follows
+            another one has no baseline of it yet.
+        """
+        is_of_another = ri is not None and self._stream is not None and self._stream[0] != ri
+        if (not self.is_ready or is_of_another) and self._waiting_since is None:
             self._waiting_since = now
 
     def receive_snapshot(self, snapshot: SnapshotMessage, now: int) -> list[OrderingAction]:

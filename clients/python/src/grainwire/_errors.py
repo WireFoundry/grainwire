@@ -39,14 +39,15 @@ class RoomError(GrainWireError):
 
 
 class OutcomeUnknownError(GrainWireError):
-    """No reply arrived in time, or before the client was closed. The command may or may not have been applied: this is
-    not a rejection. The room's next snapshot or events will show what happened."""
+    """No reply arrived in time, or before the client was closed. Or the command was sent more than once and the server
+    refused one copy, and no reply said what became of another: ``__cause__`` is the refusal then. The command may or
+    may not have been applied: this is not a rejection. The room's next snapshot or events will show what happened."""
 
     command_id: str
     """The id of the command. The server's logs name it."""
 
     def __init__(self, command_id: str) -> None:
-        super().__init__("No reply arrived; the outcome of the request is unknown.")
+        super().__init__("The outcome of the request is unknown: it may or may not have been applied.")
         self.command_id = command_id
 
 
