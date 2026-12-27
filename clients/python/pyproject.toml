@@ -21,7 +21,8 @@ classifiers = [
     "Typing :: Typed",
 ]
 requires-python = ">=3.11"
-dependencies = ["websockets>=15"]
+# A new major version may change what _connection.py builds on: raise the bound once the tests pass on it.
+dependencies = ["websockets>=15,<18"]
 
 [project.urls]
 Homepage = "https://github.com/WireFoundry/grainwire"

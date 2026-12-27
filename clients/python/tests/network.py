@@ -15,6 +15,7 @@ class Network:
     def __init__(self, server: int) -> None:
         self._server = server
         self._silent = 0
+        self._server_silent = 0
         self._flows = asyncio.Event()
         self._flows.set()
         self._passing: list[asyncio.Task[None]] = []
@@ -69,6 +70,11 @@ class Network:
         """The connections that are there pass nothing on any more, and nobody is told. New ones work."""
         self._silent = self.opened
 
+    def silence_server(self) -> None:
+        """What the server sends on the connections that are there is lost from now on, but the client still sees them
+        end."""
+        self._server_silent = self.opened
+
     def cut(self) -> None:
         """Every connection ends, and nobody says why."""
         for writer in self._writers:
@@ -98,7 +104,9 @@ class Network:
 
         self._passing += [
             asyncio.create_task(self._pass(number, reader, server_writer, from_client, self._client_closed)),
-            asyncio.create_task(self._pass(number, server_reader, writer, lambda _: None, lambda: None)),
+            asyncio.create_task(
+                self._pass(number, server_reader, writer, lambda _: None, lambda: None, from_server=True)
+            ),
         ]
 
     def _client_closed(self) -> None:
@@ -111,11 +119,13 @@ class Network:
         writer: asyncio.StreamWriter,
         passed: Callable[[bytes], None],
         ended: Callable[[], None],
+        *,
+        from_server: bool = False,
     ) -> None:
         with contextlib.suppress(OSError):
             while data := await reader.read(65536):
                 await self._flows.wait()
-                if number > self._silent:
+                if number > max(self._silent, self._server_silent if from_server else 0):
                     passed(data)
                     writer.write(data)
                     await writer.drain()

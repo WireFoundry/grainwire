@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TypeVar
 
-from ._errors import GrainWireError
+from ._errors import GrainWireError, OutcomeUnknownError
 from ._protocol import ReplyMessage
 
 T = TypeVar("T")
@@ -16,6 +16,13 @@ MAX_PENDING = 1000
 
 LEAVE_TIMEOUT = 5_000
 """How long a leave waits for its reply, in milliseconds."""
+
+
+NOT_JOINED = "not-joined"
+"""The gateway does not know that the connection is in the room."""
+
+LIMITS = frozenset({"rate-limited", "too-many-requests"})
+"""The gateway did nothing with the request, because of a limit that passes."""
 
 
 class Kind(enum.Enum):
@@ -42,6 +49,20 @@ class PendingRequest:
     done: Callable[[ReplyMessage | GrainWireError], None]
     """Called once: with the reply, whatever its status, or with why there is none."""
 
+    refused: Callable[[ReplyMessage], None] | None = None
+    """For a command, which can change the room: called with every refusal, at once, also while another copy may still
+    run. None for a request whose first refusal is its answer."""
+
+    copies: int = 0
+    """How many copies were handed to a connection and may have run, or may run yet: all but those the server said it
+    changed nothing with."""
+
+    awaited: int = 0
+    """How many copies may still be answered: those sent on the current connection that have no reply yet."""
+
+    refusal: ReplyMessage | None = None
+    """The last refusal of a copy of a command, while another copy may have run."""
+
     may_have_arrived: bool = False
     """True once the request was handed to a connection: the server may have it, whatever happened to that
     connection."""
@@ -49,6 +70,19 @@ class PendingRequest:
     sent_on: int | None = None
     """The number of the connection the request was last sent on. None when it was not sent, or when the gateway said
     that it did nothing with it: it is then to be sent as soon as its room is joined."""
+
+    @property
+    def is_held(self) -> bool:
+        """True for a command that is not sent again for now: one copy was refused, and the reply to another, which may
+        still run, is on its way. One more copy would only put off the moment at which all of them are answered."""
+        return self.refusal is not None and self.awaited > 0
+
+    @property
+    def unknown(self) -> OutcomeUnknownError:
+        """The error for a request that may have been applied."""
+        error = OutcomeUnknownError(self.cmd)
+        error.__cause__ = self.refusal.error if self.refusal is not None else None
+        return error
 
 
 async def outcome(future: asyncio.Future[T], cancelled: Callable[[], None]) -> T:
