@@ -39,10 +39,9 @@ class RoomError(GrainWireError):
 
 
 class OutcomeUnknownError(GrainWireError):
-    """No reply arrived in time, or before the client was closed. Or the command was sent again, and the server refused
-    that copy without looking what became of the first, because the player was out of the room by then, say:
-    ``__cause__`` is the refusal then. The command may or may not have been applied: this is not a rejection. The room's
-    next snapshot or events will show what happened."""
+    """No reply arrived in time, or before the client was closed. Or the command was sent more than once and the server
+    refused one copy, and no reply said what became of another: ``__cause__`` is the refusal then. The command may or
+    may not have been applied: this is not a rejection. The room's next snapshot or events will show what happened."""
 
     command_id: str
     """The id of the command. The server's logs name it."""

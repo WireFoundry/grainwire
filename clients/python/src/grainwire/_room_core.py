@@ -106,6 +106,10 @@ class RoomCore:
         self._place_lost = False
         self._ready_waiters: list[_ReadyWaiter] = []
 
+        # The incarnation of the room this client is in, as the server last said with a reply or a snapshot. The
+        # ordering engine is behind it while the snapshot of a room that was created anew is on its way, or lost.
+        self._incarnation: str | None = None
+
         # Called when the rejoin that is under way is over; None when there is none.
         self._rejoin_waiters: list[Callable[[], None]] | None = None
         self._rejoin_delay = settings.reconnect_delay
@@ -160,19 +164,17 @@ class RoomCore:
         self._require_open()
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         ri = self._engine.current.ri
-        request: PendingRequest | None = None
 
         def answered(result: ReplyMessage | GrainWireError) -> None:
-            error = self._error_of(result, ri)
-            if request is not None and isinstance(result, ReplyMessage) and request.is_in_doubt_after(result):
-                refused, error = error, OutcomeUnknownError(request.cmd)
-                error.__cause__ = refused
-            if error is not None:
-                settle(future, error)
-            elif isinstance(result, ReplyMessage):
-                settle(future, result.data)
+            if isinstance(result, GrainWireError):
+                settle(future, result)
+            else:
+                settle(future, result.error or result.data)
 
-        request = self._client.request(Kind.COMMAND, self.key, f"cmd/{name}", wait, answered, ri=ri, d=encoded)
+        def refused(reply: ReplyMessage) -> None:
+            self._end_if_gone(reply, ri)
+
+        request = self._client.request(Kind.COMMAND, self.key, f"cmd/{name}", wait, answered, refused, ri=ri, d=encoded)
         return await outcome(future, lambda: self._client.abandon(request))
 
     def send(self, name: str, data: Any) -> None:
@@ -279,10 +281,12 @@ class RoomCore:
         resets = self._page_resets
 
         def answered(result: ReplyMessage | GrainWireError) -> None:
-            error = self._error_of(result, ri)
-            if error is not None:
+            if isinstance(result, GrainWireError):
+                settle(page, result)
+            elif error := result.error:
+                self._end_if_gone(result, ri)
                 settle(page, error)
-            elif isinstance(result, ReplyMessage):
+            else:
                 events = tuple(HistoryEvent(kept.name, kept.h, kept.data) for kept in result.events)
                 # A snapshot that set the starting point anew while this page was on its way wins: the page is returned,
                 # and does not move where the next ones continue.
@@ -305,19 +309,17 @@ class RoomCore:
             limit=limit,
         )
 
-    def _error_of(self, result: ReplyMessage | GrainWireError, ri: str | None) -> GrainWireError | None:
-        """The error a command for the incarnation ``ri`` ended with, if any. Some also mean that the room is gone."""
-        if isinstance(result, GrainWireError):
-            return result
-        if result.status == "error":
-            # A command can wait while its room is created anew. The reply then speaks of a room this client has left
-            # behind, and not of the one it follows.
-            is_of_earlier_room = result.code == "stale-room" and ri != self._engine.current.ri
-            if result.code in ("room-not-found", "stale-room") and not is_of_earlier_room:
-                self.close(ClosedInfo(ClosedReason.LOST))
-            elif result.code == "not-member":
-                self.close(ClosedInfo(ClosedReason.REMOVED))
-        return result.error
+    def _end_if_gone(self, refusal: ReplyMessage, ri: str | None) -> None:
+        """Closes the room when the refusal of a command for the incarnation ``ri`` says that it is gone."""
+        if refusal.status != "error":
+            return
+        # A command can wait while its room is created anew. The reply then speaks of a room this client has left
+        # behind, and not of the one it is in. The snapshot of that one may be on its way still, or lost.
+        is_of_earlier_room = refusal.code == "stale-room" and ri != self._incarnation
+        if refusal.code in ("room-not-found", "stale-room") and not is_of_earlier_room:
+            self.close(ClosedInfo(ClosedReason.LOST))
+        elif refusal.code == "not-member":
+            self.close(ClosedInfo(ClosedReason.REMOVED))
 
     def _require_open(self) -> None:
         if self.closed_reason is not None:
@@ -364,21 +366,28 @@ class RoomCore:
 
     # Joining
 
-    def joined(self) -> None:
-        """The server has accepted a join."""
+    def joined(self, ri: str | None) -> None:
+        """The server has accepted a join, to the incarnation ``ri`` of the room when its reply names one."""
         client = self._client
         self._is_attached = True
         self._place_lost = False
         self._joined_once = True
         self._rejoin_delay = client.settings.reconnect_delay
         self._next_rejoin_at = None
-        self._engine.expect_baseline(client.now())
-        self._watch_engine()
+        self._expect_baseline(ri)
         # What waited for the room goes out now, under its original command ids.
         client.send_waiting_commands(self.key)
         if self._sync_once_joined:
             self._sync_once_joined = False
             self.sync()
+
+    def _expect_baseline(self, ri: str | None) -> None:
+        """The server has just sent a snapshot of the incarnation ``ri``. If it does not arrive, the room asks for one
+        soon."""
+        if ri is not None:
+            self._incarnation = ri
+        self._engine.expect_baseline(self._client.now(), ri)
+        self._watch_engine()
 
     def when_ready(self, command_id: str, done: Callable[[GrainWireError | None], None]) -> None:
         """Calls ``done`` once the first snapshot has been processed: with None, with a ``RoomClosedError`` when the
@@ -460,7 +469,7 @@ class RoomCore:
             # later.
             self._rejoin_later()
         elif result.status == "ok":
-            self.joined()
+            self.joined(result.ri)
         elif result.code == "room-not-found":
             self.close(ClosedInfo(ClosedReason.LOST))
         elif (result.status == "rejected" and result.code not in LIMITS) or result.code == "not-member":
@@ -554,6 +563,9 @@ class RoomCore:
         # Pages of history asked for without a position end before what the app has been given: after a first snapshot,
         # a new incarnation or a gap, that is where this snapshot's events begin.
         if self._page_incarnation != snapshot.ri or applied.history_gap:
+            # Not for the incarnation the app is shown already: a late snapshot of it does not say where the client is.
+            if self._page_incarnation != snapshot.ri:
+                self._incarnation = snapshot.ri
             self._page_resets += 1
             self._page_incarnation = snapshot.ri
             self._page_before = applied.replayed[0].h if applied.replayed else (snapshot.h or 0) + 1
@@ -737,6 +749,7 @@ class RoomCore:
             self._apply(self._engine.confirm_in_sync(now))
         elif reply.status == "ok" and reply.code == "resynced":
             self._apply(self._engine.confirm_resynced(reply.ri, reply.se, reply.at, now))
+            self._expect_baseline(reply.ri)
         elif reply.code == "room-not-found":
             self.close(ClosedInfo(ClosedReason.LOST))
         elif reply.code == "not-member":

@@ -9,11 +9,14 @@ what a server can make the client keep and on what waits for a slow network or a
 
 Changed against earlier commits of the repository:
 
-- Fixed: a command that had run could be reported as one that changed nothing. When its reply was lost and it was sent
-  again, the server could refuse the second copy without looking what became of the first, because the player had been put
-  out of the room, say, or the room was closed. That is an `OutcomeUnknownError` now, with the refusal as its `__cause__`.
+- Fixed: a command that had run, or was still running, could be reported as one that changed nothing. When it was sent
+  more than once and one copy was refused, because the player had been put out of the room meanwhile, say, or because its
+  save failed, that said nothing of the other copies. The client now waits for their replies: a success counts, the
+  refusal is reported once every copy was refused, and everything else is an `OutcomeUnknownError` with the refusal as its
+  `__cause__`.
 - Fixed: a room that was closed and created again while the client was away ended as `lost` right after the client had
-  joined the new one, when a command for the old one still waited for its reply.
+  joined the new one, when a command for the old one still waited for its reply. When the first snapshot of the new room is
+  lost, the client asks for it within a second instead of at the next check, up to 15 seconds later.
 - Fixed: `rate-limited` and `too-many-requests`, limits that pass, ended a room that was being joined again, and failed a
   command that may have run. The room is joined a little later now, and the command is sent again until its time is up.
 - `websockets` has an upper bound: versions 15 to 17.

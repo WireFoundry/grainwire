@@ -94,6 +94,24 @@ class App:
         await self.server.disconnect(client.client_id)
 
 
+class Reconnects:
+    """Holds back every connection of a client after its first until the test says so: the client waits for its token
+    meanwhile."""
+
+    def __init__(self) -> None:
+        self._allowed = asyncio.Event()
+        self._is_first = True
+
+    def allow(self) -> None:
+        self._allowed.set()
+
+    async def token(self) -> str:
+        if not self._is_first:
+            await self._allowed.wait()
+        self._is_first = False
+        return "any"
+
+
 @asynccontextmanager
 async def running(server: LiveServer) -> AsyncIterator[App]:
     app = App(server)
@@ -689,7 +707,8 @@ async def test_gets_the_private_events_kept_for_it_alone_after_a_reconnect_and_i
             room.on("noted", on_noted)
             return got
 
-        worker = await app.open("worker", reconnect_delay=1, max_reconnect_delay=1)
+        reconnects = Reconnects()
+        worker = await app.open("worker", token=reconnects.token)
         other = await app.open("other")
         worker_got = work(await worker.join("pcounter", id))
         other_got = work(await other.join("pcounter", id))
@@ -702,7 +721,8 @@ async def test_gets_the_private_events_kept_for_it_alone_after_a_reconnect_and_i
         await assign("worker", "2")
         await assign("other", "3")
         await assign("worker", "4")
-        assert worker.state is ClientState.RECONNECTING, "the test was fast enough"
+        assert worker_got == ["1"]
+        reconnects.allow()
         await until(lambda: len(answers) == 4, "the answers to all of them")
         assert worker_got == ["1", "2 (replayed)", "4 (replayed)"]
         assert other_got == ["3"]
@@ -720,14 +740,25 @@ async def test_gets_the_private_events_kept_for_it_alone_after_a_reconnect_and_i
         await until(lambda: answers[-1] == ("worker", "5 done"), "the last answer")
 
 
-@pytest.mark.parametrize("what", ["the player is kicked", "the room is closed", "the room is created again"])
+@pytest.mark.parametrize(
+    "what",
+    [
+        "the player is kicked",
+        "the room is closed",
+        "the room is created again",
+        "the room is created again and its first snapshot is lost",
+    ],
+)
 async def test_reports_an_unknown_outcome_when_a_command_ran_and_only_its_second_copy_was_refused(
     server: LiveServer, what: str
 ) -> None:
     async with running(server) as app:
         id = new_id()
         alice = await app.open("alice")
-        bob = await app.open("bob", retry_interval=0.5, reconnect_delay=2, max_reconnect_delay=2)
+        # The command is sent again after the reconnect and not before: the reconnect waits for the test, and the retry
+        # interval is longer than the test.
+        reconnects = Reconnects()
+        bob = await app.open("bob", token=reconnects.token, retry_interval=60)
         alice_room = await alice.join("counter", id, create=True)
         alice_sees = Seen(alice_room)
         bob_room = await bob.join("counter", id)
@@ -738,26 +769,31 @@ async def test_reports_an_unknown_outcome_when_a_command_ran_and_only_its_second
         await until(lambda: alice_sees.values[-1:] == [5], "the command to run")
         if what == "the player is kicked":
             await alice_room.request("kick", {"player": "bob"})
-        else:
-            await app.disconnect(bob)
-            await until(lambda: bob.state is ClientState.RECONNECTING, "bob notices the drop")
+            await until(lambda: bob_room.is_closed, "bob is told")
+        await app.disconnect(bob)
+        await until(lambda: bob.state is ClientState.RECONNECTING, "bob notices the drop")
+        if what != "the player is kicked":
             await alice_room.request("close")
             await until(lambda: alice_room.is_closed, "alice is told")  # until then, joining gives her the old room
-        if what == "the room is created again":
+        is_created_again = what.startswith("the room is created again")
+        if is_created_again:
             alice_room = await alice.join("counter", id, create=True, options={"start": 100})
-            assert bob.state is ClientState.RECONNECTING, "the test was fast enough"
+        if what.endswith("lost"):
+            await app.drop(bob, "$snapshot", 2)  # that of the user channel is the other one
+        assert not adding.done()
+        reconnects.allow()
 
         with pytest.raises(OutcomeUnknownError) as unknown:
             await adding
         assert isinstance(cause := unknown.value.__cause__, RoomError)
-        if what != "the room is created again":
+        if not is_created_again:
             assert cause.code == "not-joined"
             assert bob_room.is_closed
         else:
             # The command did not run in the room that has taken the other's place, and bob follows that one.
             assert cause.code == "stale-room"
             assert not bob_room.is_closed
-            assert bob_room.view["value"] == 100
+            await until(lambda: bob_room.view["value"] == 100, "bob has the state of the new room")
             assert await bob_room.request("add", ONE) == 101
 
 

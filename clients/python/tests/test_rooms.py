@@ -16,6 +16,7 @@ from scripted_gateway import (
     RESYNCED,
     ROOM,
     UNAVAILABLE,
+    Published,
     ScriptedGateway,
     changed,
     ok,
@@ -1092,55 +1093,156 @@ async def test_what_the_app_is_given_cannot_be_changed_by_accident(gateway: Scri
     assert repr(room) == "<Room counter/r1>"
 
 
-# A command that was sent twice, and whose second copy is refused
+# A command that was sent twice, and of which a copy is refused
 
 
 def refusal(code: str) -> dict[str, Any]:
-    """The server's refusal with this code, which it makes before it looks whether it knows the command id."""
-    status = "rejected" if code in ("forbidden", "rate-limited", "too-many-requests") else "error"
+    """The server's refusal with this code."""
+    status = "rejected" if code in ("nope", "forbidden", "rate-limited", "too-many-requests") else "error"
     return {"status": status, "code": code}
 
 
-refused_unseen = pytest.mark.parametrize(
-    "code", ["room-not-found", "stale-room", "not-member", "forbidden", "unknown-command", "unknown-room-type"]
+# The server refuses with the first six before it looks whether it knows the command id, and with the others after it.
+refusals = pytest.mark.parametrize(
+    "code",
+    [
+        *("room-not-found", "stale-room", "not-member", "forbidden", "unknown-command", "unknown-room-type"),
+        *("nope", "handler-error", "not-committed"),
+    ],
 )
 
 
-@refused_unseen
-async def test_a_command_whose_second_copy_is_refused_has_an_unknown_outcome(
-    gateway: ScriptedGateway, code: str
-) -> None:
-    _, room = await gateway.joined()
-    adding = await gateway.start(room.request("add"))
-    command = await gateway.until_sent("cmd/add", 2)
-    await gateway.reply(command, refusal(code))
-    error = adding.exception()
+def refused_with(work: asyncio.Task[Any]) -> str:
+    """The code of the refusal the app was told, which says that nothing changed."""
+    error = work.exception()
+    assert isinstance(error, RoomError | RejectedError)
+    return error.code
+
+
+def unknown_after(work: asyncio.Task[Any], command: Published) -> str:
+    """The code of the refusal beside the unknown outcome the app was told."""
+    error = work.exception()
     assert isinstance(error, OutcomeUnknownError)
     assert error.command_id == command.cmd
-    assert isinstance(cause := error.__cause__, RoomError | RejectedError)
-    assert cause.code == code
+    cause = error.__cause__
+    assert isinstance(cause, RoomError | RejectedError)
+    return cause.code
 
 
-@refused_unseen
+@refusals
 async def test_a_command_that_was_sent_once_and_is_refused_changed_nothing(gateway: ScriptedGateway, code: str) -> None:
     _, room = await gateway.joined()
     adding = await gateway.start(room.request("add"))
     await gateway.reply(await gateway.until_sent("cmd/add", 1), refusal(code))
-    assert isinstance(error := adding.exception(), RoomError | RejectedError)
-    assert error.code == code
+    assert refused_with(adding) == code
 
 
-@pytest.mark.parametrize(
-    "answer", [{"status": "rejected", "code": "nope"}, {"status": "error", "code": "not-committed"}]
-)
-async def test_a_second_copy_that_the_room_looked_at_and_refused_says_that_the_first_changed_nothing(
-    gateway: ScriptedGateway, answer: dict[str, Any]
+@refusals
+async def test_a_command_succeeds_when_one_copy_is_refused_and_the_other_runs(
+    gateway: ScriptedGateway, code: str
 ) -> None:
     _, room = await gateway.joined()
     adding = await gateway.start(room.request("add"))
-    await gateway.reply(await gateway.until_sent("cmd/add", 2), answer)
-    assert isinstance(error := adding.exception(), RoomError | RejectedError)
-    assert error.code == answer["code"]
+
+    # The first copy takes longer than the retry interval and fails then. The second one is running meanwhile.
+    second = await gateway.until_sent("cmd/add", 2)
+    await gateway.wait(1000)
+    await gateway.reply(second, refusal(code))
+    assert not adding.done()
+
+    # The app hears at once of a room that is gone, and the command still gets its own reply.
+    assert room.is_closed is (code in ("room-not-found", "stale-room", "not-member"))
+    await gateway.wait(5000)
+    assert len(gateway.sent("cmd/add")) == 2, "no third copy while the reply to one is on its way"
+    await gateway.reply(second, ok(5))
+    assert adding.result() == 5
+
+
+@refusals
+async def test_a_command_of_which_every_copy_is_refused_changed_nothing(gateway: ScriptedGateway, code: str) -> None:
+    _, room = await gateway.joined()
+    adding = await gateway.start(room.request("add"))
+    second = await gateway.until_sent("cmd/add", 2)
+    await gateway.reply(second, refusal("handler-error"))
+    assert not adding.done()
+    await gateway.reply(second, refusal(code))
+    assert refused_with(adding) == code
+
+
+@refusals
+async def test_a_command_has_an_unknown_outcome_when_one_copy_is_refused_and_the_other_gets_no_reply(
+    gateway: ScriptedGateway, code: str
+) -> None:
+    _, room = await gateway.joined()
+    adding = await gateway.start(room.request("add", timeout=10))
+    second = await gateway.until_sent("cmd/add", 2)
+    await gateway.reply(second, refusal(code))
+    await gateway.wait(6900)
+    assert not adding.done()
+    await gateway.wait(200)
+    assert unknown_after(adding, second) == code
+
+
+@refusals
+async def test_a_command_has_an_unknown_outcome_at_once_when_no_other_copy_can_be_answered_any_more(
+    gateway: ScriptedGateway, code: str
+) -> None:
+    _, room = await gateway.joined()
+    adding = await gateway.start(room.request("add"))
+    await gateway.until_sent("cmd/add", 1)
+    await gateway.reconnected()
+    await gateway.deliver(snapshot())
+    await gateway.reply(await gateway.until_sent("sys/join", 2), JOINED)
+    second = await gateway.until_sent("cmd/add", 2)
+    await gateway.reply(second, refusal(code))
+    assert unknown_after(adding, second) == code
+
+
+async def test_a_command_is_sent_again_on_the_next_connection_after_one_of_its_copies_was_refused(
+    gateway: ScriptedGateway,
+) -> None:
+    _, room = await gateway.joined()
+    adding = await gateway.start(room.request("add"))
+    second = await gateway.until_sent("cmd/add", 2)
+    await gateway.reply(second, refusal("not-committed"))
+    await gateway.reconnected()
+    await gateway.deliver(snapshot())
+    await gateway.reply(await gateway.until_sent("sys/join", 2), JOINED)
+    third = await gateway.until_sent("cmd/add", 3)
+    assert third.cmd == second.cmd
+    await gateway.reply(third, ok(5))
+    assert adding.result() == 5
+
+
+async def test_a_command_is_sent_again_when_one_copy_is_refused_and_the_room_cannot_be_reached_for_the_other(
+    gateway: ScriptedGateway,
+) -> None:
+    _, room = await gateway.joined()
+    adding = await gateway.start(room.request("add"))
+    second = await gateway.until_sent("cmd/add", 2)
+    await gateway.reply(second, refusal("not-committed"))
+    await gateway.wait(4000)
+    await gateway.reply(second, UNAVAILABLE)
+    third = await gateway.until_sent("cmd/add", 3)
+    assert third.at - second.at <= 4200
+
+    # The copy for which the room could not be reached may have run.
+    await gateway.reply(third, refusal("nope"))
+    assert unknown_after(adding, second) == "nope"
+
+
+@pytest.mark.parametrize("code", ["not-joined", "rate-limited", "too-many-requests"])
+async def test_a_command_changed_nothing_when_one_copy_is_refused_and_the_gateway_did_nothing_with_the_other(
+    gateway: ScriptedGateway, code: str
+) -> None:
+    _, room = await gateway.joined()
+    adding = await gateway.start(room.request("add"))
+    second = await gateway.until_sent("cmd/add", 2)
+    await gateway.reply(second, refusal("not-committed"))
+    await gateway.reply(second, refusal(code))
+    assert refused_with(adding) == "not-committed"
+    assert not room.is_closed
+    assert len(gateway.sent("sys/join")) == (2 if code == "not-joined" else 1)
 
 
 async def test_a_command_of_a_room_that_closed_while_the_client_was_away_has_an_unknown_outcome(
@@ -1177,9 +1279,10 @@ async def test_a_page_of_history_that_is_refused_says_why_however_often_it_was_a
     assert error.code == "not-member"
 
 
+@pytest.mark.parametrize("is_lost", [True, False], ids=["the snapshot is lost", "the snapshot arrives"])
 @pytest.mark.parametrize("may_have_run", [True, False])
 async def test_a_stale_command_does_not_end_the_room_that_was_created_in_place_of_its_own(
-    gateway: ScriptedGateway, may_have_run: bool
+    gateway: ScriptedGateway, may_have_run: bool, is_lost: bool
 ) -> None:
     _, room = await gateway.joined()
     seen = watch(room)
@@ -1189,21 +1292,65 @@ async def test_a_stale_command_does_not_end_the_room_that_was_created_in_place_o
         await gateway.reconnected()
     else:
         await gateway.reply(first, NOT_JOINED)
-    await gateway.deliver(snapshot(0, 100) | {"ri": "i2"})
-    await gateway.reply(await gateway.until_sent("sys/join", 2), JOINED)
+    created_again = snapshot(0, 100) | {"ri": "i2"}
+    if not is_lost:
+        await gateway.deliver(created_again)
+    await gateway.reply(await gateway.until_sent("sys/join", 2), JOINED | {"ri": "i2", "se": "e1", "at": 0})
     second = await gateway.until_sent("cmd/add", 2)
     assert second.body["ri"] == "i1"
     await gateway.reply(second, refusal("stale-room"))
     assert isinstance(adding.exception(), OutcomeUnknownError if may_have_run else RoomError)
     assert not room.is_closed
+
+    if is_lost:
+        # A command the app makes now is meant for what it sees, the old room. It changes nothing and ends nothing.
+        adding = await gateway.start(room.request("add"))
+        third = await gateway.until_sent("cmd/add", 3)
+        assert third.body["ri"] == "i1"
+        await gateway.reply(third, refusal("stale-room"))
+        assert refused_with(adding) == "stale-room"
+        assert not room.is_closed
+
+        # The room asks for the snapshot soon, and again when that one is lost too.
+        joined_at = second.at
+        first_sync = await gateway.until_sent("sys/sync", 1)
+        assert first_sync.at - joined_at <= 400
+        await gateway.reply(first_sync, RESYNCED | {"ri": "i2", "se": "e1", "at": 0})
+        second_sync = await gateway.until_sent("sys/sync", 2)
+        assert second_sync.at - first_sync.at <= 2200
+        await gateway.deliver(created_again)
+        await gateway.reply(second_sync, RESYNCED | {"ri": "i2", "se": "e1", "at": 0})
+
     await gateway.deliver(changed(1, 101) | {"ri": "i2"})
     assert seen == ["S0", "S100", "E101#1"]
 
-    # A command for the new room that finds it gone ends it.
+    # The new room takes commands, and one that finds it gone ends it.
+    commands = len(gateway.sent("cmd/add"))
     adding = await gateway.start(room.request("add"))
-    await gateway.reply(await gateway.until_sent("cmd/add", 3), refusal("stale-room"))
-    assert isinstance(adding.exception(), RoomError)
+    command = await gateway.until_sent("cmd/add", commands + 1)
+    assert command.body["ri"] == "i2"
+    await gateway.reply(command, ok(102))
+    assert adding.result() == 102
+    adding = await gateway.start(room.request("add"))
+    await gateway.reply(await gateway.until_sent("cmd/add", commands + 2), refusal("stale-room"))
+    assert refused_with(adding) == "stale-room"
     assert room.closed_reason is ClosedReason.LOST
+
+
+async def test_a_sync_whose_snapshot_is_lost_tells_that_the_room_was_created_again(gateway: ScriptedGateway) -> None:
+    _, room = await gateway.joined()
+    seen = watch(room)
+    syncing = await gateway.start(room.sync())
+    await gateway.reply(await gateway.until_sent("sys/sync", 1), RESYNCED | {"ri": "i2", "se": "e1", "at": 0})
+    await syncing
+    adding = await gateway.start(room.request("add"))
+    await gateway.reply(await gateway.until_sent("cmd/add", 1), refusal("stale-room"))
+    assert refused_with(adding) == "stale-room"
+    assert not room.is_closed
+    again = await gateway.until_sent("sys/sync", 2)
+    await gateway.deliver(snapshot(0, 100) | {"ri": "i2"})
+    await gateway.reply(again, RESYNCED | {"ri": "i2", "se": "e1", "at": 0})
+    assert seen == ["S0", "S100"]
 
 
 # A limit of the gateway
