@@ -461,6 +461,46 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
     }
 
     /// <summary>
+    /// Sends an event to server code that has subscribed to a topic of this room (<see cref="IRoomEvents"/>), once the
+    /// current command has committed. Members get nothing of it, and it takes no place in their order of events.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>Not available yet.</b> This is the contract: the method checks its arguments and then throws
+    /// <see cref="NotSupportedException"/>, so that no event is dropped without a word.
+    /// </para>
+    /// <para>
+    /// The event is a hint: it may be lost, come twice or come out of order, and is never kept. Give the payload a
+    /// revision, and keep in <see cref="State"/> what a subscriber has to be able to read again. An event sent in an
+    /// operation that closes the room is dropped: subscribers are told that the room has closed.
+    /// </para>
+    /// </remarks>
+    /// <param name="topic">
+    /// Who gets it: the subscriptions to exactly this topic, for example the id of a task. 1 to 128 characters of
+    /// <c>[A-Za-z0-9_.~-]</c>.
+    /// </param>
+    /// <param name="name">The event name. 1 to 128 characters of <c>[A-Za-z0-9_.~-]</c>.</param>
+    /// <param name="data">The event payload, or <see langword="null"/> for none.</param>
+    /// <exception cref="ArgumentException">The topic or the name is not valid.</exception>
+    /// <exception cref="InvalidOperationException">Called outside a command, hook or <see cref="ExecuteAsync"/>.</exception>
+    /// <exception cref="NotSupportedException">Always, until rooms can send these events.</exception>
+    protected void SendToServer(string topic, string name, object? data = null)
+    {
+        _ = CurrentScope();
+        if (!RoomAddress.IsValidSegment(topic))
+        {
+            throw new ArgumentException("A topic is 1 to 128 characters of [A-Za-z0-9_.~-].", nameof(topic));
+        }
+
+        if (!RoomAddress.IsValidSegment(name))
+        {
+            throw new ArgumentException("The name of an event for the server is 1 to 128 characters of [A-Za-z0-9_.~-].", nameof(name));
+        }
+
+        throw new NotSupportedException("Rooms cannot send events to server code yet: SendToServer is only declared.");
+    }
+
+    /// <summary>
     /// Ends the current command with a rejection. Nothing the handler did is kept or sent.
     /// </summary>
     /// <param name="reason">A message for the sender.</param>
