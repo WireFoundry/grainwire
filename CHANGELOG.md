@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The NuGet packages have an icon on nuget.org and in package managers.
 - `GrainWire.Abstractions`: the contract of a room's events for server code. It is not usable yet: `SendToServer` throws
   `NotSupportedException`, and no host registers `IRoomEvents`.
   - New: `RoomGrain.SendToServer(topic, name, data)`, `IRoomEvents.SubscribeAsync(room, incarnation, topic)`,

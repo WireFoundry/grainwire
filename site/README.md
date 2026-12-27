@@ -49,7 +49,7 @@ npm run build      # fails if a page was renamed or a link no longer leads anywh
 `.github/workflows/site.yml` builds the site for every pull request that changes it. It publishes nothing until these
 steps are done once:
 
-1. In the settings of the GitHub account, under Pages, verify the domain `grainwire.dev`.
+1. In the settings of the WireFoundry organization on GitHub, under Pages, verify the domain `grainwire.dev`.
 2. In the settings of the repository, under Pages, choose **GitHub Actions** as the source and enter `grainwire.dev` as
    the custom domain.
 3. At the domain's registrar, point `grainwire.dev` to GitHub Pages with four `A` records: `185.199.108.153`,
