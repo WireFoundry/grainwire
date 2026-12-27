@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The NuGet packages have an icon on nuget.org and in package managers.
+
 ## 0.1.0-preview.1
 
 First preview, and the first version on NuGet and npm. What is marked below as new, changed, fixed or breaking is so
