@@ -46,7 +46,7 @@ internal interface IRoomEventObserver : IGrainObserver
     /// Brings what one operation of a room sent to the topics this process listens to. It hands the events on and
     /// returns: it never waits for a reader.
     /// </summary>
-    /// <param name="batch">The events, or the end of the process's subscriptions to the room, or both.</param>
+    /// <param name="batch">The events, or the end of the process's subscriptions to the room.</param>
     /// <returns>A task that completes when the batch is handed over.</returns>
     [OneWay]
     Task Deliver(RoomEventBatch batch);
@@ -150,7 +150,7 @@ internal sealed class RoomEventUnsubscribeRequest
     [Id(2)] public long Number { get; set; }
 }
 
-/// <summary>What one operation of a room has for one process.</summary>
+/// <summary>What one operation of a room has for one process: events, or the end.</summary>
 [GenerateSerializer]
 internal sealed class RoomEventBatch
 {
@@ -165,7 +165,8 @@ internal sealed class RoomEventBatch
 
     /// <summary>
     /// Set when the room ends all of the process's subscriptions to it: <see cref="RoomEventsEnd.RoomClosed"/> when it
-    /// closes, <see cref="RoomEventsEnd.Interrupted"/> when it is deactivated. It applies after <see cref="Items"/>.
+    /// closes, <see cref="RoomEventsEnd.Interrupted"/> when it is deactivated. There are no <see cref="Items"/> then:
+    /// what the room sends in the operation that closes it is dropped.
     /// </summary>
     [Id(3)] public RoomEventsEnd? End { get; set; }
 }

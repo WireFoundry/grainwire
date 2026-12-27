@@ -99,9 +99,11 @@ public class RoomEventContractTests(ClusterFixture fixture)
     [InlineData("", "changed", "ArgumentException:topic")]
     [InlineData("*", "changed", "ArgumentException:topic")]
     [InlineData("tasks/1", "changed", "ArgumentException:topic")]
+    [InlineData("task-1\n", "changed", "ArgumentException:topic")]
     [InlineData("task-1", null, "ArgumentException:name")]
     [InlineData("task-1", "", "ArgumentException:name")]
     [InlineData("task-1", "$closed", "ArgumentException:name")]
+    [InlineData("task-1", "changed\n", "ArgumentException:name")]
     public async Task A_topic_and_an_event_name_for_the_server_are_checked_and_no_topic_is_a_wildcard(
         string? topic, string? name, string expected)
     {

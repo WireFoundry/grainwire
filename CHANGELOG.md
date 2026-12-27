@@ -9,6 +9,8 @@
     code what has changed, after its commit and only what it sends to a topic. See
     [the design](docs/specs/2026-12-27-room-events-for-server-code-amendment-design.md). A room that already has a method
     `SendToServer` with the same parameters gets the compiler warning CS0108.
+  - Fixed: `RoomAddress.IsValidSegment` accepted a name that ends with a line break. Server code could so name a room or
+    a command that no client can.
 
 ## 0.1.0-preview.1
 

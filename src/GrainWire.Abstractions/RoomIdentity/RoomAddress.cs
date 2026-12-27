@@ -36,6 +36,7 @@ public readonly partial record struct RoomAddress([property: Id(0)] string Type,
     /// <returns>The grain id.</returns>
     public GrainId ToGrainId() => GrainId.Create(GrainTypeFor(Type), Id);
 
-    [GeneratedRegex("^[A-Za-z0-9_.~-]+$")]
+    // \z and not $, which would let a line break at the end through.
+    [GeneratedRegex(@"^[A-Za-z0-9_.~-]+\z")]
     private static partial Regex SegmentRegex();
 }
