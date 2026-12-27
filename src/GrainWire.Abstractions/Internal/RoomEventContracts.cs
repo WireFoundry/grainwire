@@ -13,7 +13,8 @@ internal interface IRoomEventGrain : IGrainWithStringKey
 {
     /// <summary>
     /// Registers a subscription. The answer is the confirmation that it is ready. A room that does not exist is not
-    /// created, and one of another incarnation registers nothing. Asking again with the same number changes nothing.
+    /// created, and one of another incarnation registers nothing. A process asks once with each number, so that a request
+    /// never takes back without a word what the room has lost.
     /// </summary>
     /// <param name="request">Who subscribes, and to what.</param>
     /// <returns>Whether the subscription is registered, and for how long without a renewal.</returns>
@@ -21,9 +22,9 @@ internal interface IRoomEventGrain : IGrainWithStringKey
 
     /// <summary>
     /// Renews the lease of a process on all its subscriptions to the room, and refreshes its observer. It registers
-    /// nothing: a subscription the room does not know has missed events, and its process has to hear that.
+    /// nothing: a confirmed subscription the room does not know has missed events, and its process has to hear that.
     /// </summary>
-    /// <param name="request">The subscriptions the process has.</param>
+    /// <param name="request">The subscriptions the process has, and those it waits for.</param>
     /// <returns>Which of them the room does not have.</returns>
     Task<RoomEventRenewReply> RenewEvents(RoomEventRenewRequest request);
 
@@ -106,14 +107,21 @@ internal sealed class RoomEventRenewRequest
     /// <summary>The incarnation of the room the subscriptions are to.</summary>
     [Id(1)] public string Incarnation { get; set; } = "";
 
-    /// <summary>The numbers of the subscriptions the process has.</summary>
+    /// <summary>The numbers of the subscriptions the room had confirmed to the process when it made this request.</summary>
     [Id(2)] public List<long> Numbers { get; set; } = [];
 
     /// <summary>
-    /// The highest number the process had given out when it made this list. The room removes subscriptions of the
-    /// process that are not in <see cref="Numbers"/> only up to here: a later one was made while this was on its way.
+    /// The numbers the process had given out and not yet given up, without a confirmation so far. The room may have
+    /// registered them or may still get the request to. It removes none of them.
     /// </summary>
-    [Id(3)] public long UpTo { get; set; }
+    [Id(3)] public List<long> Pending { get; set; } = [];
+
+    /// <summary>
+    /// The highest number the process had given out when it made this request, in one step with both lists. The room
+    /// removes registrations of the process that are in neither list only up to here: a later one was made while this was
+    /// on its way.
+    /// </summary>
+    [Id(4)] public long UpTo { get; set; }
 }
 
 /// <summary>The answer to a <see cref="RoomEventRenewRequest"/>.</summary>
@@ -127,8 +135,9 @@ internal sealed class RoomEventRenewReply
     [Id(0)] public bool RoomExists { get; set; }
 
     /// <summary>
-    /// The numbers the room does not have, because it started again or their lease had run out. They end with
-    /// <see cref="RoomEventsEnd.Interrupted"/>.
+    /// The numbers of both lists that the room does not have. A confirmed one was lost, because the room started again or
+    /// its lease had run out, and ends with <see cref="RoomEventsEnd.Interrupted"/>. A pending one was lost or has not
+    /// arrived yet: its process trusts no confirmation of it any more and subscribes again with another number.
     /// </summary>
     [Id(1)] public List<long> Unknown { get; set; } = [];
 
@@ -154,7 +163,7 @@ internal sealed class RoomEventUnsubscribeRequest
 [GenerateSerializer]
 internal sealed class RoomEventBatch
 {
-    /// <summary>The room.</summary>
+    /// <summary>The room, for the process's log lines and counts.</summary>
     [Id(0)] public RoomAddress Room { get; set; }
 
     /// <summary>The room's incarnation.</summary>
@@ -164,19 +173,28 @@ internal sealed class RoomEventBatch
     [Id(2)] public List<RoomEventItem> Items { get; set; } = [];
 
     /// <summary>
-    /// Set when the room ends all of the process's subscriptions to it: <see cref="RoomEventsEnd.RoomClosed"/> when it
+    /// Set when the room ends the subscriptions in <see cref="Ended"/>: <see cref="RoomEventsEnd.RoomClosed"/> when it
     /// closes, <see cref="RoomEventsEnd.Interrupted"/> when it is deactivated. There are no <see cref="Items"/> then:
     /// what the room sends in the operation that closes it is dropped.
     /// </summary>
     [Id(3)] public RoomEventsEnd? End { get; set; }
+
+    /// <summary>
+    /// With <see cref="End"/>: the numbers of the subscriptions the room had for the process. A later one is not meant,
+    /// however late this arrives.
+    /// </summary>
+    [Id(4)] public List<long> Ended { get; set; } = [];
 }
 
-/// <summary>One event in a <see cref="RoomEventBatch"/>. The process gives it to each of its subscriptions to the topic.</summary>
+/// <summary>
+/// One event in a <see cref="RoomEventBatch"/>. It names the subscriptions it is for and not its topic: a subscription
+/// to the same topic that is made while the event is on its way must not get it.
+/// </summary>
 [GenerateSerializer]
 internal sealed class RoomEventItem
 {
-    /// <summary>The topic.</summary>
-    [Id(0)] public string Topic { get; set; } = "";
+    /// <summary>The numbers of the subscriptions the room had for the event's topic when it sent the event.</summary>
+    [Id(0)] public List<long> Numbers { get; set; } = [];
 
     /// <summary>The event name.</summary>
     [Id(1)] public string Name { get; set; } = "";

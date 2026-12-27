@@ -154,17 +154,21 @@ public class RoomEventContractTests(ClusterFixture fixture)
         {
             Room = new RoomAddress("tasks", "agent-1"),
             Incarnation = "i1",
-            Items = [new() { Topic = "task-1", Name = "changed", Data = [1, 2] }, new() { Topic = "task-2", Name = "ping" }],
-            End = RoomEventsEnd.RoomClosed,
+            Items = [new() { Numbers = [1, 3], Name = "changed", Data = [1, 2] }, new() { Numbers = [2], Name = "ping" }],
         };
+        RoomEventBatch notice = new() { Room = batch.Room, Incarnation = "i1", End = RoomEventsEnd.RoomClosed, Ended = [1, 2, 3] };
 
         RoomEventBatch read = serializer.Deserialize<RoomEventBatch>(serializer.SerializeToArray(batch))!;
+        RoomEventBatch end = serializer.Deserialize<RoomEventBatch>(serializer.SerializeToArray(notice))!;
 
-        Assert.Equal((batch.Room, "i1", RoomEventsEnd.RoomClosed), (read.Room, read.Incarnation, read.End));
-        Assert.Equal([("task-1", "changed"), ("task-2", "ping")], read.Items.Select(item => (item.Topic, item.Name)));
+        Assert.Equal((batch.Room, "i1", null), (read.Room, read.Incarnation, read.End));
+        Assert.Equal(["changed", "ping"], read.Items.Select(item => item.Name));
+        Assert.Equal([1, 3], read.Items[0].Numbers);
         Assert.Equal([1, 2], read.Items[0].Data!);
+        Assert.Equal([2], read.Items[1].Numbers);
         Assert.Null(read.Items[1].Data);
-        batch.End = null;
-        Assert.Null(serializer.Deserialize<RoomEventBatch>(serializer.SerializeToArray(batch))!.End);
+        Assert.Empty(end.Items);
+        Assert.Equal(RoomEventsEnd.RoomClosed, end.End);
+        Assert.Equal([1, 2, 3], end.Ended);
     }
 }

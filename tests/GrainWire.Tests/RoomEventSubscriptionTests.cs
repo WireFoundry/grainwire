@@ -174,6 +174,36 @@ public class RoomEventSubscriptionTests
     }
 
     [Fact]
+    public async Task An_overflow_that_the_process_finds_drops_what_waits_too()
+    {
+        // The limit for all subscriptions of a process can be reached while this one has room left.
+        await using RoomEventSubscription subscription = Subscribe();
+        Offer(subscription, 1);
+
+        subscription.Finish(RoomEventsEnd.Overflow);
+
+        Assert.Empty(await ReadToEnd(subscription).WaitAsync(s_limit));
+        Assert.Equal(RoomEventsEnd.Overflow, subscription.End);
+        Assert.Equal([RoomEventsEnd.Overflow], _ended);
+    }
+
+    [Theory]
+    [InlineData(RoomEventsEnd.Interrupted)]
+    [InlineData(RoomEventsEnd.RoomClosed)]
+    public async Task An_overflow_after_another_end_leaves_what_waits_to_be_read(RoomEventsEnd end)
+    {
+        await using RoomEventSubscription subscription = Subscribe();
+        Offer(subscription, 1);
+        subscription.Finish(end);
+
+        subscription.Finish(RoomEventsEnd.Overflow);
+
+        Assert.Equal([1], await ReadToEnd(subscription).WaitAsync(s_limit));
+        Assert.Equal(end, subscription.End);
+        Assert.Equal([end], _ended);
+    }
+
+    [Fact]
     public async Task The_first_reason_stays_and_the_registration_is_given_back_once()
     {
         RoomEventSubscription subscription = Subscribe();

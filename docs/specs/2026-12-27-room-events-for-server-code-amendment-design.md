@@ -84,7 +84,8 @@ Reading before subscribing would lose what happens in between.
 **Ready.** `SubscribeAsync` returns when the room itself has confirmed this subscription. Every operation that the room
 begins after that sends to it. The process never answers for the room, also when it already listens to the same topic:
 the room may have started again in the meantime. An event can reach the process before the confirmation does. It waits
-in the subscription then.
+in the subscription then. A confirmation that is out of date does not count (section 5). A room can still stop right
+after it has confirmed. That is a loss like any other, and ends the subscription.
 
 ## 5. Between a room and a process
 
@@ -96,24 +97,59 @@ The contract is internal (`Internal/RoomEventContracts.cs`), as nobody but Grain
   `IGatewayObserver`: a gateway never gets such an event by mistake, and a listening process never gets what is
   meant for members.
 
+The bookkeeping of both sides is there too, without the calls, the clock and the limits, which are the third part:
+`RoomEventRegistrations` for the room and `RoomEventReaders` for the process. `RoomEventDeliveryTests` runs one against the
+other and lets requests, answers and batches arrive in every order this section names.
+
 **A number for each subscription.** A process has an id, new at each start, and counts its subscriptions. The room keeps
-(process, number, topic). It sends a process one batch for each operation, however many subscriptions it has, and the
-process gives each event to all its subscriptions to that topic. Because no number is used twice, a late request to
-remove one subscription cannot remove a later one to the same topic. A request to subscribe that arrives after the
-request to remove it leaves a registration nobody wants. The next renewal removes it.
+(process, number, topic). No number is used twice, and a process asks for each only once.
+
+- **A batch names the numbers it is for.** The room sends a process one batch for each operation. Each event in it lists the
+  subscriptions the room had for its topic at that moment, and the process gives it to those only. So an event that is
+  late never reaches a subscription to the same topic that was made after it.
+- **An end names its numbers too.** A late `Interrupted` from an earlier activation ends the subscriptions that
+  activation had, and none that was made since.
+- **A late request to remove a subscription** cannot remove a later one to the same topic. A request to subscribe that
+  arrives after the request to remove it leaves a registration nobody wants. The process passes over what comes for it, and
+  the next renewal removes it.
 
 **Leases.** The registrations are in the memory of the activation, never in storage.
 
 - The room keeps them for its `LeaseTimeout` (default 25 s) after it last heard from the process, and looks every
   `LeaseCheckInterval` (default 5 s), as for gateways. So it has forgotten a process that died after at most 30 s.
 - The room tells the process how long the lease is. The process renews every 10 s, or after two fifths of the lease when
-  that is sooner.
-- **A renewal registers nothing.** It lists the numbers the process has, and the room answers with those it does not
-  know. They have missed events, so they end as `Interrupted`. Taking them back without a word would hide the loss.
-- A renewal also lists the highest number given out so far. The room removes registrations that are not in the list only
-  up to that number, since a later one was made while the renewal was on its way.
+  that is sooner. It also renews while it only waits for a confirmation.
 - When the room has not answered for a whole lease, counted from the start of the last request it did answer, the
-  process ends its subscriptions to it as `Interrupted`.
+  process ends its confirmed subscriptions to it as `Interrupted`, and trusts no confirmation it still waits for.
+
+**A renewal** has three things, taken in one step: the numbers the room has confirmed, those that are **pending** (given
+out, and neither confirmed nor given up), and the highest number given out so far.
+
+- **It registers nothing.** The room answers with the numbers of both lists that it does not have. Taking them back
+  without a word would hide that events were missed.
+- **It removes what was given up:** registrations that are in neither list, up to the highest number. A pending one is in a
+  list, and one that was made while the renewal was on its way is above that number. So neither is removed.
+- **A confirmed number the room does not have** was lost, since it was registered before the renewal was made. The
+  subscription ends as `Interrupted`.
+- **A pending number the room does not have** was lost, or its request has not arrived yet. The process cannot tell which.
+  If the confirmation is still to come, it is worth nothing any more: the process gives the number up and subscribes again
+  with another one, inside the same call of `SubscribeAsync`. The caller's token ends that.
+- If the confirmation came before this answer, the answer changes nothing for that number. The next renewal lists it as
+  confirmed, and that answer counts.
+
+An example: number 1 is confirmed, number 2 is pending, and the process sends the renewal `confirmed [1], pending [2],
+up to 2`.
+
+| What the room gets, in order | The room's answer | The process hears first | What happens |
+|---|---|---|---|
+| Subscribe 2, renewal | Unknown: none | Either | 2 stays registered. `SubscribeAsync` returns, and 2 gets the next event |
+| Renewal, subscribe 2 | Unknown: 2 | The answer | 2 is given up when its confirmation comes, and 3 is subscribed. `SubscribeAsync` returns 3. The next renewal removes 2 from the room |
+| Renewal, subscribe 2 | Unknown: 2 | The confirmation | `SubscribeAsync` returns 2, which is registered. The answer ends nothing, and the next renewal finds 2 |
+| Subscribe 2, the room starts again, renewal | Unknown: 1, 2 | The answer | 1 ends as `Interrupted`. 2 is given up when its confirmation comes, and 3 is subscribed |
+| Subscribe 2, the room starts again, renewal | Unknown: 1, 2 | The confirmation | 1 ends as `Interrupted`. `SubscribeAsync` returns 2, and the next renewal ends it as `Interrupted` |
+
+**An end that overtakes the confirmation** is treated like such an answer: the confirmation is worth nothing, and the
+process subscribes again. If the room has closed, that attempt is refused.
 
 ## 6. How a subscription ends
 
@@ -123,7 +159,7 @@ set.
 | `End` | When | Events that still wait |
 |---|---|---|
 | `Disposed` | The app disposed it, or its host stops. | Dropped |
-| `Overflow` | An event did not fit any more, because the reader is too slow. | Dropped: they are older than what the app reads next, and holding them would keep the memory |
+| `Overflow` | An event did not fit any more, into this subscription or into what all of the process may hold. | Dropped: they are older than what the app reads next, and holding them would keep the memory |
 | `Interrupted` | The room was deactivated or started again, the lease ran out, or the room could not be reached for a whole lease. | Read first |
 | `RoomClosed` | The room closed, or an in-memory room was lost with its silo. Subscribing to that incarnation again is refused. | Read first |
 
@@ -182,13 +218,14 @@ somebody listens.
 
 ## 9. The order of the work
 
-1. **The contract** (issue #101): this design, the public types with the reader's side of a subscription, and the
-   internal contract. `SendToServer` checks its arguments and then throws `NotSupportedException`, and no host registers
+1. **The contract** (issue #101): this design, the public types with the reader's side of a subscription, the
+   internal contract, and the bookkeeping of both sides. `SendToServer` checks its arguments and then throws `NotSupportedException`, and no host registers
    `IRoomEvents`, so nothing is lost without a word.
 2. **Sending.** The outbox takes these events with the limits of section 7, and they leave after the commit.
-3. **Subscribing.** The room's registrations, the process's observer, its renewals, and `IRoomEvents` in `AddGrainWire`
+3. **Subscribing.** The room's grain methods, leases and limits, the process's observer and renewals, and `IRoomEvents` in `AddGrainWire`
    and `AddGrainWireClient`.
-4. **The proof.** Tests on a cluster of several silos, one with a silo of 0.1.0-preview.1 among them, `rooms.md`, `guarantees.md`, `hosting.md` and `security.md`.
+4. **The proof.** Tests on a cluster of several silos, one with a silo of 0.1.0-preview.1 among them,
+   `rooms.md`, `guarantees.md`, `hosting.md` and `security.md`.
 
 The packages should not be released between the first part and the third.
 

@@ -184,7 +184,9 @@ public sealed class RoomEventSubscription : IAsyncDisposable
     /// <summary>
     /// Ends the subscription, unless it has ended: the first reason stays.
     /// </summary>
-    /// <param name="end">Why. Only disposal drops the events that wait, also when the subscription had ended before.</param>
+    /// <param name="end">
+    /// Why. Overflow drops the events that wait when it is what ends the subscription, and disposal always does.
+    /// </param>
     internal void Finish(RoomEventsEnd end)
     {
         TaskCompletionSource? news;
@@ -193,7 +195,7 @@ public sealed class RoomEventSubscription : IAsyncDisposable
         {
             first = _end is null;
             _end ??= end;
-            if (end is RoomEventsEnd.Disposed)
+            if (end is RoomEventsEnd.Disposed || (first && end is RoomEventsEnd.Overflow))
             {
                 DropWaiting();
             }
