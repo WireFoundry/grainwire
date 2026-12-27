@@ -1,6 +1,7 @@
 """package_wheel.py: what a wheel must have, and when there is no build record."""
 
 import json
+import platform
 import zipfile
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -107,6 +108,30 @@ def test_there_is_no_record_when_a_run_was_of_another_wheel_or_commit(dist: Dist
     with pytest.raises(PackagingError, match=r"Python 3\.9\.20 was of another wheel or commit"):
         package_wheel.write_record(dist.path)
 
+    assert not dist.record.exists()
+
+
+def test_a_run_that_fails_takes_the_earlier_result_and_the_record_away(
+    dist: Dist, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dist.tested(dist.run, replace(dist.run, python="3.9.20"))
+    package_wheel.write_record(dist.path)
+    earlier = dist.path / f"tested-{platform.system().lower()}-3.10-highest.json"
+    earlier.write_text(json.dumps(asdict(dist.run)), "utf-8")
+
+    def fail(*_: object, **__: object) -> str:
+        raise PackagingError("It fails before the first test.")
+
+    monkeypatch.setattr(package_wheel, "clean_commit", lambda: COMMIT)
+    monkeypatch.setattr(package_wheel, "run", fail)
+    with pytest.raises(PackagingError, match="before the first test"):
+        package_wheel.run_tests("3.10", "highest", dist.path)
+
+    assert not dist.record.exists()
+    assert not earlier.exists()
+    # Also when another run with the same Python passed, with the oldest dependencies, say.
+    with pytest.raises(PackagingError, match=r"did not pass: \w+-3\.10-highest\."):
+        package_wheel.write_record(dist.path)
     assert not dist.record.exists()
 
 

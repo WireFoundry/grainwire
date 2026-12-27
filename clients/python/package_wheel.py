@@ -14,6 +14,7 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -77,7 +78,7 @@ def build_wheel(dist: Path = DIST) -> Path:
     """Builds the wheel from the source distribution, and checks what is in it."""
     commit = clean_commit()
     dist.mkdir(exist_ok=True)
-    for pattern in ("grainwire-*", "wheel.json", "tested-*.json"):
+    for pattern in ("grainwire-*", "wheel.json", "tested-*.json", "failed-*.json"):
         for earlier in dist.glob(pattern):
             earlier.unlink()
 
@@ -101,16 +102,28 @@ def run_tests(python: str, resolution: str, dist: Path = DIST) -> Path:
             f"The wheel is of commit {built.commit}, and the repository is at {commit}. Build it again."
         )
 
+    # From here on there is no record and no earlier result of the same run, and there is a note that it failed, until
+    # it has passed. A run that is interrupted leaves the note too.
+    discard_record(dist)
+    name = f"{platform.system()}-{python}-{resolution}.json".lower()
+    result, failed = dist / f"tested-{name}", dist / f"failed-{name}"
+    result.unlink(missing_ok=True)
+    write_json(failed, {"sha256": built.sha256, "commit": commit})
+
     # Always built, since the tests take a test host that is there, of whatever commit.
     framework = os.environ.get("GRAINWIRE_TEST_FRAMEWORK", "net11.0")
     run("dotnet", "build", TEST_HOST, "-f", framework, "-v", "quiet")
 
-    with tempfile.TemporaryDirectory(prefix="grainwire-wheel-") as name:
-        directory = Path(name).resolve()
+    with tempfile.TemporaryDirectory(prefix="grainwire-wheel-") as temporary:
+        directory = Path(temporary).resolve()
         environment = directory / "environment"
         run("uv", "venv", "--quiet", "--python", python, environment)
         interpreter = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-        install = ("uv", "pip", "install", "--quiet", "--python", interpreter, "--resolution", resolution)
+        # Every build has the same version, so uv must not take an earlier one from its cache.
+        install: list[str | Path] = [
+            *("uv", "pip", "install", "--quiet", "--refresh-package", "grainwire"),
+            *("--python", interpreter, "--resolution", resolution),
+        ]
         # Named here, the dependencies are direct ones, which lowest-direct is about.
         requirements: list[str | Path] = [wheel, *(metadata(wheel).get_all("Requires-Dist") or [])]
 
@@ -120,8 +133,6 @@ def run_tests(python: str, resolution: str, dist: Path = DIST) -> Path:
 
         run(*install, "--group", f"{CLIENT / 'pyproject.toml'}:dev", *requirements)
         facts = json.loads(run(interpreter, "-I", "-c", ENVIRONMENT, cwd=directory, capture=True))
-        result = dist / f"tested-{facts['system']}-{facts['python']}-websockets-{facts['websockets']}.json".lower()
-        result.unlink(missing_ok=True)
 
         report = directory / "test-results.xml"
         run(
@@ -134,6 +145,8 @@ def run_tests(python: str, resolution: str, dist: Path = DIST) -> Path:
         run("node", CLIENT.parent / "check-conformance.mjs", report)
         passed, skipped = count_tests(report)
 
+    if clean_commit() != commit:
+        raise PackagingError("The repository changed while the tests ran.")
     tested = TestRun(
         sha256=built.sha256,
         commit=commit,
@@ -146,16 +159,19 @@ def run_tests(python: str, resolution: str, dist: Path = DIST) -> Path:
         skipped=skipped,
     )
     write_json(result, asdict(tested))
+    failed.unlink()
     return result
 
 
 def write_record(dist: Path = DIST) -> Path:
-    """Writes the build record from the results of ``test``. There is none when a supported Python was not tested."""
-    for earlier in dist.glob("grainwire-*.build.json"):
-        earlier.unlink()
+    """Writes the build record from the results of ``test``. There is none when a run failed, or when a supported Python
+    was not tested."""
+    discard_record(dist)
     wheel, built = read_build(dist)
     about = metadata(wheel)
 
+    if failed := sorted(file.stem.removeprefix("failed-") for file in dist.glob("failed-*.json")):
+        raise PackagingError(f"A test run did not pass: {', '.join(failed)}. Run it again, or build again.")
     runs = [TestRun(**json.loads(file.read_text("utf-8"))) for file in sorted(dist.glob("tested-*.json"))]
     for tested in runs:
         if (tested.sha256, tested.commit) != (built.sha256, built.commit):
@@ -194,6 +210,11 @@ def write_record(dist: Path = DIST) -> Path:
         },
     )
     return path
+
+
+def discard_record(dist: Path) -> None:
+    for earlier in dist.glob("grainwire-*.build.json"):
+        earlier.unlink()
 
 
 def check_contents(wheel: Path, source: Path) -> None:
@@ -287,6 +308,12 @@ def gateway_version() -> str:
     return version
 
 
+def python_version(text: str) -> str:
+    if not re.fullmatch(r"3\.\d+", text):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a version such as 3.11")
+    return text
+
+
 def minor(version: str) -> str:
     return ".".join(version.split(".")[:2])
 
@@ -331,7 +358,7 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("build", help="build the wheel and check what is in it")
     options = commands.add_parser("test", help="run all tests with the installed wheel")
-    options.add_argument("--python", required=True, help="the version of Python, such as 3.11")
+    options.add_argument("--python", required=True, type=python_version, help="the version of Python, such as 3.11")
     options.add_argument("--resolution", choices=["highest", "lowest-direct"], default="highest")
     commands.add_parser("record", help="write the build record from the test results")
     arguments = parser.parse_args()
