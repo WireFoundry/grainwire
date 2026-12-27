@@ -3,8 +3,9 @@
 ## Unreleased
 
 - The NuGet packages have an icon on nuget.org and in package managers.
-- The heist sample can be put online: a `Dockerfile` for the page and the server, a limit for all players together
-  (`Nightjar:MaxConnections`), and a Compose file for a server of your own (`samples/Nightjar/README.md`).
+- The heist sample can be put online: a `Dockerfile` for the page and the server, limits for all players together, for
+  each address and for the heists at once (`Nightjar:MaxConnections`, `Nightjar:MaxConnectionsPerAddress`,
+  `Nightjar:MaxHeists`), and a Compose file for a server of your own (`samples/Nightjar/README.md`).
 - `GrainWire.Abstractions`: the contract of a room's events for server code. It is not usable yet: `SendToServer` throws
   `NotSupportedException`, and no host registers `IRoomEvents`.
   - New: `RoomGrain.SendToServer(topic, name, data)`, `IRoomEvents.SubscribeAsync(room, incarnation, topic)`,

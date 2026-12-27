@@ -1,5 +1,9 @@
-﻿using GrainWire;
+﻿using System.Net;
+using System.Net.Sockets;
+using System.Threading.RateLimiting;
+using GrainWire;
 using GrainWire.Server;
+using NightjarSample.Server.Heist;
 
 namespace NightjarSample.Server;
 
@@ -34,14 +38,39 @@ public static class NightjarServerHost
             }));
         });
 
+        builder.Services.AddSingleton(new HeistPlaces(config.GetValue("Nightjar:MaxHeists", 500)));
+
         // Before the gateway, which otherwise brings its own for development, where a player is who they say they are.
         builder.Services.AddSingleton<IConnectionAuthenticator, SeatAuthenticator>();
         builder.Services.AddGrainWireGateway(gateway =>
         {
+            // The page is in one heist at a time.
+            gateway.MaxRoomsPerConnection = 1;
+
             // Anyone can make up a secret, so the limits for each player hold nobody back: these two are for all of them
             // together. A new player who finds the server full is told so, and those who play are not disturbed.
             gateway.MaxConnections = config.GetValue("Nightjar:MaxConnections", 1000);
             gateway.MaxTotalOutgoingBytes = config.GetValue("Nightjar:MaxTotalOutgoingBytes", 64L * 1024 * 1024);
+        });
+
+        // One visitor with a thousand secrets would take every place. A connection is one long request, so a limit on
+        // requests at once is a limit on connections. The second limit is for who comes and goes: a heist stays for the
+        // grace period after its players. Nobody waits for a place: a visitor beyond a limit is refused.
+        int perAddress = config.GetValue("Nightjar:MaxConnectionsPerAddress", 50);
+        builder.Services.AddRateLimiter(limiter =>
+        {
+            limiter.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+            limiter.AddPolicy(PerAddress, context => RateLimitPartition.Get(
+                NetworkOf(context.Connection.RemoteIpAddress),
+                _ => RateLimiter.CreateChained(
+                    new ConcurrencyLimiter(new ConcurrencyLimiterOptions { PermitLimit = perAddress, QueueLimit = 0 }),
+                    new TokenBucketRateLimiter(new TokenBucketRateLimiterOptions
+                    {
+                        TokenLimit = 2 * perAddress,
+                        TokensPerPeriod = perAddress,
+                        ReplenishmentPeriod = TimeSpan.FromMinutes(1),
+                        QueueLimit = 0,
+                    }))));
         });
 
         WebApplication app = builder.Build();
@@ -55,7 +84,8 @@ public static class NightjarServerHost
         {
             OnPrepareResponse = file => file.Context.Response.Headers.CacheControl = "no-cache",
         });
-        app.MapGrainWire();
+        app.UseRateLimiter();
+        app.MapGrainWire(endpoint => endpoint.RequireRateLimiting(PerAddress));
         if (!app.Environment.WebRootFileProvider.GetFileInfo("index.html").Exists)
         {
             // A fresh clone has no page yet, and an empty browser window does not say so.
@@ -64,6 +94,33 @@ public static class NightjarServerHost
         }
 
         return app;
+    }
+
+    private const string PerAddress = "per-address";
+
+    /// <summary>
+    /// What counts as one visitor: an IPv4 address, or the /64 network of an IPv6 address, all of which one household has.
+    /// </summary>
+    private static IPAddress NetworkOf(IPAddress? address)
+    {
+        if (address is null)
+        {
+            return IPAddress.None;
+        }
+
+        if (address.IsIPv4MappedToIPv6)
+        {
+            return address.MapToIPv4();
+        }
+
+        if (address.AddressFamily != AddressFamily.InterNetworkV6)
+        {
+            return address;
+        }
+
+        byte[] bytes = address.GetAddressBytes();
+        bytes.AsSpan(8).Clear();
+        return new IPAddress(bytes);
     }
 
     private const string NoPage = """

@@ -24,7 +24,7 @@ public class NightjarServerFixture : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
-        _app = NightjarServerHost.Build(["--environment", Environments.Production], builder =>
+        _app = NightjarServerHost.Build(["--environment", Environments.Production, .. Arguments], builder =>
         {
             builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
@@ -39,6 +39,9 @@ public class NightjarServerFixture : IAsyncLifetime
         });
         await _app.StartAsync();
     }
+
+    /// <summary>The arguments a test class starts the server with, for what is read before <see cref="Configure"/>.</summary>
+    protected virtual string[] Arguments => [];
 
     /// <summary>What a test class changes about the server.</summary>
     protected virtual void Configure(WebApplicationBuilder builder)

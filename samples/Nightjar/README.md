@@ -134,7 +134,14 @@ docker run --rm -p 5500:8080 nightjar
 - **A limit for everyone together.** Anyone can make up a secret, so the limits for each player hold nobody back.
   `Nightjar__MaxConnections` (1,000 unless set) is how many players the server takes, and
   `Nightjar__MaxTotalOutgoingBytes` (64 MiB) what may wait for all of them on slow networks. Who comes when it is full is
-  told to try again later. With 200 heists at once, a container with one CPU and 512 MB used about 180 MB.
+  told to try again later.
+- **A limit for the heists.** `Nightjar__MaxHeists` (500 unless set) is how many there can be at once, and a connection is
+  in one of them at most.
+- **A limit for each address.** `Nightjar__MaxConnectionsPerAddress` (50 unless set) keeps one visitor from taking all the
+  places: so many connections at once, twice as many in one go, and then so many new ones a minute. Players behind one router share an address. Behind a proxy every visitor seems to have the proxy's address, so
+  the proxy has to send `X-Forwarded-For`, and `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` makes the server believe it. Set
+  that only where nobody reaches the server past the proxy.
+- **A small machine is enough.** With 200 heists at once, a container with one CPU and 512 MB used about 180 MB.
 
 ### On a server of your own
 
@@ -180,6 +187,8 @@ start it in one of two ways:
           proxy_set_header Host $host;
           proxy_set_header Upgrade $http_upgrade;
           proxy_set_header Connection "upgrade";
+          # Without it all players share one address, and only 20 get in.
+          proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
           # nginx cuts a connection that is quiet for 60 seconds, and a quiet player shows a sign of life as often.
           proxy_read_timeout 180s;
       }

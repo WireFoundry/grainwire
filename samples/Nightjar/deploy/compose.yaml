@@ -10,6 +10,11 @@ services:
       - "127.0.0.1:${GAME_PORT:-5500}:8080"
     environment:
       Nightjar__MaxConnections: ${GAME_MAX_CONNECTIONS:-400}
+      Nightjar__MaxHeists: ${GAME_MAX_HEISTS:-200}
+      Nightjar__MaxConnectionsPerAddress: ${GAME_MAX_CONNECTIONS_PER_ADDRESS:-20}
+      # Takes the visitor's address from the web server's X-Forwarded-For. Only that one can reach the game, so nobody
+      # else can write the header.
+      ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
     # What it needs and no more, since it may not be alone on the machine.
     mem_limit: 512m
     cpus: 1
@@ -31,11 +36,10 @@ services:
     image: caddy:2
     profiles: [https]
     restart: unless-stopped
-    command: caddy reverse-proxy --from ${GAME_ADDRESS:-localhost} --to game:8080
-    ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
+    # On the machine's own network, where it sees each visitor's address. Behind Docker's, all IPv6 visitors can look like
+    # one, and the game limits the connections of each address.
+    network_mode: host
+    command: caddy reverse-proxy --from ${GAME_ADDRESS:-localhost} --to 127.0.0.1:${GAME_PORT:-5500}
     volumes:
       - certificates:/data
     depends_on: [game]

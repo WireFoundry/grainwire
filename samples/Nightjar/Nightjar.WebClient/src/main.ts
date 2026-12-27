@@ -535,12 +535,15 @@ function end(title: string, why: string): void {
   show();
 }
 
+const full = "The museum is full of thieves tonight. Try again in a few minutes.";
+
 function whyNot(error: unknown): string {
   if (error instanceof Error && "code" in error && error.code === "room-not-found") return "There is no heist at this link any more.";
+  if (error instanceof RejectedError && error.code === "create-denied") return full;
   if (error instanceof RejectedError) return "This heist has its two players already.";
   console.warn(error);
   // 151 is MQTT's "quota exceeded": the server has as many players as it takes.
-  if (error instanceof ConnectError && error.reasonCode === 151) return "The museum is full of thieves tonight. Try again in a few minutes.";
+  if (error instanceof ConnectError && error.reasonCode === 151) return full;
   return "The server does not answer. Try again in a moment.";
 }
 
