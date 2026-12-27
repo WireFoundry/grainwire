@@ -34,7 +34,7 @@ from ._protocol import (
     read_message,
     write_body,
 )
-from ._requests import LEAVE_TIMEOUT, MAX_PENDING, Kind, PendingRequest, outcome, settle
+from ._requests import LEAVE_TIMEOUT, LIMITS, MAX_PENDING, NOT_JOINED, Kind, PendingRequest, outcome, settle
 from ._room_core import RoomCore
 from ._settings import Settings, new_id
 from ._transport import Accepted, Connection, Transport, TransportRequest
@@ -262,6 +262,7 @@ class ClientCore:
             # It may have to wait for the network, or for the server to take it. Its time can be up by then.
             if self._hand_over(request.topic, request.payload, request.kind, lambda: self.now() >= request.deadline):
                 request.may_have_arrived = True
+                request.copies += 1
                 request.sent_on = self._connection_id
                 return
             # There may be room when it is tried again. The app's own request does not wait for that.
@@ -310,10 +311,17 @@ class ClientCore:
 
             # This gateway does not know the connection is in the room (it reconnected elsewhere): join again, then send
             # it again. If the join fails for now, the room tries again later and sends its commands once it is back.
-            if reply.code == "not-joined" and (room := self.rooms.get(request.room)):
+            if reply.code == NOT_JOINED and (room := self.rooms.get(request.room)):
+                request.copies -= 1
                 request.sent_on = None
                 room.not_joined()
                 return
+
+        # A limit was hit, and nothing was done with this copy. An earlier one may have arrived, so this is no answer to
+        # the request: it is sent again until its time is up.
+        if reply.status == "rejected" and reply.code in LIMITS and request.copies > 1:
+            request.copies -= 1
+            return
 
         self._finish(request, reply)
 

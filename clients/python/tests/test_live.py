@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from live_server import LiveServer
+from network import Network
 from waiting import until
 
 from grainwire import (
@@ -75,7 +76,7 @@ class App:
 
     async def open(self, player: str, **options: Any) -> GrainWireClient:
         options = {"reconnect_delay": 0.1, "max_reconnect_delay": 0.5} | options
-        client = await GrainWireClient.connect(self.server.url, username=player, **options)
+        client = await GrainWireClient.connect(options.pop("url", self.server.url), username=player, **options)
         self.clients.append(client)
         return client
 
@@ -368,6 +369,44 @@ async def test_C13_reconnects_with_a_new_token_when_the_server_closes_for_an_exp
         assert bob_sees.count("alice", PresenceStatus.LEFT) == 0
 
 
+async def test_C13_reconnects_with_a_new_token_when_the_notice_that_the_old_one_expired_is_lost(
+    server: LiveServer,
+) -> None:
+    tokens: list[str] = []
+
+    def token() -> str:
+        tokens.append(f"expires-in-ms:{1500 if not tokens else 60_000}")
+        return tokens[-1]
+
+    async with Network.open(server.port) as network, running(server) as app:
+        id = new_id()
+        bob = await app.open("bob")
+        alice = await app.open("alice", url=network.url, token=token)
+        reasons: list[int | None] = []
+        ended = alice._core._connection_ended
+
+        def note(number: int, reason_code: int | None) -> None:
+            reasons.append(reason_code)
+            ended(number, reason_code)
+
+        alice._core._connection_ended = note  # type: ignore[method-assign]
+        alice_room = await alice.join("counter", id, create=True)
+        bob_room = await bob.join("counter", id)
+        bob_sees = Seen(bob_room)
+        network.silence_server()
+        await until(lambda: len(tokens) == 2 and alice.state is ClientState.CONNECTED, "alice is back")
+        assert reasons == [None]
+        assert network.opened == 2
+
+        # Her seat and her events are there again.
+        alice_sees = Seen(alice_room)
+        await bob_room.request("add", ONE)
+        await until(lambda: alice_sees.values[-1:] == [1], "alice has bob's change")
+        assert await alice_room.request("add", ONE) == 2
+        assert alice_room.you == Member("alice", "owner")
+        assert bob_sees.count("alice", PresenceStatus.LEFT) == 0
+
+
 async def test_C14_closes_a_room_whose_rejoin_cannot_be_read_and_does_not_try_again(server: LiveServer) -> None:
     async with running(server) as app:
         alice = await app.open("alice")
@@ -624,6 +663,102 @@ async def test_C24_pages_the_history_of_a_new_client_on_from_its_catch_up_howeve
         assert user is not None
         pages = [await user.history(limit=1) for _ in range(2)]
         assert [(kept.position, kept.data["game"]) for page in pages for kept in page.events] == [(2, "g2"), (1, "g1")]
+
+
+async def test_gets_the_private_events_kept_for_it_alone_after_a_reconnect_and_in_a_new_client_and_answers_them(
+    server: LiveServer,
+) -> None:
+    async with running(server) as app:
+        id = new_id()
+        boss = await app.open("boss")
+        boss_room = await boss.join("pcounter", id, create=True)
+        answers: list[tuple[str, str]] = []
+        boss_room.on("noted", lambda data, _: answers.append((data["by"], data["text"])))
+
+        async def assign(to: str, text: str) -> None:
+            await boss_room.request("note", {"to": to, "text": text})
+
+        def work(room: Room) -> list[str]:
+            """Answers every assignment the room gives the app."""
+            got: list[str] = []
+
+            async def on_noted(data: Any, meta: EventMeta) -> None:
+                got.append(f"{data['text']} (replayed)" if meta.replayed else data["text"])
+                await room.request("note", {"to": "boss", "text": f"{data['text']} done"})
+
+            room.on("noted", on_noted)
+            return got
+
+        worker = await app.open("worker", reconnect_delay=1, max_reconnect_delay=1)
+        other = await app.open("other")
+        worker_got = work(await worker.join("pcounter", id))
+        other_got = work(await other.join("pcounter", id))
+        await assign("worker", "1")
+        await until(lambda: answers == [("worker", "1 done")], "the first answer")
+
+        # Assigned while the worker has no connection, one of them to somebody else.
+        await app.disconnect(worker)
+        await until(lambda: worker.state is ClientState.RECONNECTING, "the worker notices the drop")
+        await assign("worker", "2")
+        await assign("other", "3")
+        await assign("worker", "4")
+        assert worker.state is ClientState.RECONNECTING, "the test was fast enough"
+        await until(lambda: len(answers) == 4, "the answers to all of them")
+        assert worker_got == ["1", "2 (replayed)", "4 (replayed)"]
+        assert other_got == ["3"]
+        assert sorted(answers) == [("other", "3 done"), *(("worker", f"{number} done") for number in (1, 2, 4))]
+
+        # The program starts anew: a new client reads what was kept for its player, and nothing of the others'.
+        worker.close()
+        await assign("worker", "5")
+        again = await app.open("worker")
+        room = await again.join("pcounter", id)
+        page = await room.history()
+        assert [kept.data["text"] for kept in page.events] == ["1", "2", "4", "5"]
+        assert not page.more
+        await room.request("note", {"to": "boss", "text": "5 done"})
+        await until(lambda: answers[-1] == ("worker", "5 done"), "the last answer")
+
+
+@pytest.mark.parametrize("what", ["the player is kicked", "the room is closed", "the room is created again"])
+async def test_reports_an_unknown_outcome_when_a_command_ran_and_only_its_second_copy_was_refused(
+    server: LiveServer, what: str
+) -> None:
+    async with running(server) as app:
+        id = new_id()
+        alice = await app.open("alice")
+        bob = await app.open("bob", retry_interval=0.5, reconnect_delay=2, max_reconnect_delay=2)
+        alice_room = await alice.join("counter", id, create=True)
+        alice_sees = Seen(alice_room)
+        bob_room = await bob.join("counter", id)
+
+        # The command runs, and its reply is lost.
+        await app.drop(bob, "$reply", 1)
+        adding = asyncio.create_task(bob_room.request("add", {"amount": 5}))
+        await until(lambda: alice_sees.values[-1:] == [5], "the command to run")
+        if what == "the player is kicked":
+            await alice_room.request("kick", {"player": "bob"})
+        else:
+            await app.disconnect(bob)
+            await until(lambda: bob.state is ClientState.RECONNECTING, "bob notices the drop")
+            await alice_room.request("close")
+            await until(lambda: alice_room.is_closed, "alice is told")  # until then, joining gives her the old room
+        if what == "the room is created again":
+            alice_room = await alice.join("counter", id, create=True, options={"start": 100})
+            assert bob.state is ClientState.RECONNECTING, "the test was fast enough"
+
+        with pytest.raises(OutcomeUnknownError) as unknown:
+            await adding
+        assert isinstance(cause := unknown.value.__cause__, RoomError)
+        if what != "the room is created again":
+            assert cause.code == "not-joined"
+            assert bob_room.is_closed
+        else:
+            # The command did not run in the room that has taken the other's place, and bob follows that one.
+            assert cause.code == "stale-room"
+            assert not bob_room.is_closed
+            assert bob_room.view["value"] == 100
+            assert await bob_room.request("add", ONE) == 101
 
 
 async def test_C42_reconnects_and_goes_on_after_a_message_larger_than_it_accepts(server: LiveServer) -> None:

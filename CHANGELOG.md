@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The client for Python ([#102](https://github.com/WireFoundry/grainwire/issues/102)): a command that may have run is no
+  longer reported as refused when only a copy that was sent again was refused, a command for a room that was created again
+  does not end the new one, and a limit of the gateway that passes ends no room. It takes `websockets` 15 to 17. See its
+  [changelog](clients/python/CHANGELOG.md).
+
 ## 0.1.0-preview.1
 
 First preview, and the first version on NuGet and npm. What is marked below as new, changed, fixed or breaking is so

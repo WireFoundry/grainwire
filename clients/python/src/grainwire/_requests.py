@@ -18,6 +18,24 @@ LEAVE_TIMEOUT = 5_000
 """How long a leave waits for its reply, in milliseconds."""
 
 
+NOT_JOINED = "not-joined"
+"""The gateway does not know that the connection is in the room."""
+
+LIMITS = frozenset({"rate-limited", "too-many-requests"})
+"""The gateway did nothing with the request, because of a limit that passes."""
+
+_REFUSED_UNSEEN = LIMITS | {
+    NOT_JOINED,
+    "room-not-found",
+    "stale-room",
+    "not-member",
+    "forbidden",
+    "unknown-command",
+    "unknown-room-type",
+}
+"""What the server checks before it looks whether it knows a command id."""
+
+
 class Kind(enum.Enum):
     """What a request is for. A leave is over once the room is joined anew."""
 
@@ -42,6 +60,9 @@ class PendingRequest:
     done: Callable[[ReplyMessage | GrainWireError], None]
     """Called once: with the reply, whatever its status, or with why there is none."""
 
+    copies: int = 0
+    """How many copies were handed to a connection, without those the gateway said it did nothing with."""
+
     may_have_arrived: bool = False
     """True once the request was handed to a connection: the server may have it, whatever happened to that
     connection."""
@@ -49,6 +70,11 @@ class PendingRequest:
     sent_on: int | None = None
     """The number of the connection the request was last sent on. None when it was not sent, or when the gateway said
     that it did nothing with it: it is then to be sent as soon as its room is joined."""
+
+    def is_in_doubt_after(self, reply: ReplyMessage) -> bool:
+        """True when an earlier copy may have run although this reply says that nothing changed: it refuses a later copy
+        before the room looked whether it knows the command id, so it speaks of that copy alone."""
+        return self.copies > 1 and reply.status != "ok" and reply.code in _REFUSED_UNSEEN
 
 
 async def outcome(future: asyncio.Future[T], cancelled: Callable[[], None]) -> T:

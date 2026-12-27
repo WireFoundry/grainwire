@@ -115,7 +115,8 @@ class Room:
             it is None.
         :raises RejectedError: The room refused it.
         :raises RoomError: It could not be processed.
-        :raises OutcomeUnknownError: No reply arrived in time, or before the client was closed.
+        :raises OutcomeUnknownError: No reply arrived in time, or before the client was closed, or only a copy that was
+            sent again was refused. The command may have been applied.
         :raises NotConnectedError: It was not sent, because there is no connection.
         :raises RoomClosedError: It was not sent, because the room has ended.
         :raises NotSentError: It was not sent, because too much is waiting, or the server does not take it.

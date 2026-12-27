@@ -22,7 +22,7 @@ from ._model import (
 )
 from ._ordering import ApplySnapshot, GiveEvent, OrderingAction, OrderingEngine, OrderingOptions
 from ._protocol import PRESENCE, EventMessage, Json, ReplyMessage, SnapshotMessage, encode, member_of
-from ._requests import LEAVE_TIMEOUT, MAX_PENDING, Kind, PendingRequest, outcome, settle
+from ._requests import LEAVE_TIMEOUT, LIMITS, MAX_PENDING, Kind, PendingRequest, outcome, settle
 from ._settings import patience, require_name
 
 if TYPE_CHECKING:
@@ -159,17 +159,20 @@ class RoomCore:
         encoded = encode(data)
         self._require_open()
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        ri = self._engine.current.ri
+        request: PendingRequest | None = None
 
         def answered(result: ReplyMessage | GrainWireError) -> None:
-            error = self._error_of(result)
+            error = self._error_of(result, ri)
+            if request is not None and isinstance(result, ReplyMessage) and request.is_in_doubt_after(result):
+                refused, error = error, OutcomeUnknownError(request.cmd)
+                error.__cause__ = refused
             if error is not None:
                 settle(future, error)
             elif isinstance(result, ReplyMessage):
                 settle(future, result.data)
 
-        request = self._client.request(
-            Kind.COMMAND, self.key, f"cmd/{name}", wait, answered, ri=self._engine.current.ri, d=encoded
-        )
+        request = self._client.request(Kind.COMMAND, self.key, f"cmd/{name}", wait, answered, ri=ri, d=encoded)
         return await outcome(future, lambda: self._client.abandon(request))
 
     def send(self, name: str, data: Any) -> None:
@@ -276,7 +279,7 @@ class RoomCore:
         resets = self._page_resets
 
         def answered(result: ReplyMessage | GrainWireError) -> None:
-            error = self._error_of(result)
+            error = self._error_of(result, ri)
             if error is not None:
                 settle(page, error)
             elif isinstance(result, ReplyMessage):
@@ -302,12 +305,15 @@ class RoomCore:
             limit=limit,
         )
 
-    def _error_of(self, result: ReplyMessage | GrainWireError) -> GrainWireError | None:
-        """The error a command ended with, if any. Some also mean that the room is gone."""
+    def _error_of(self, result: ReplyMessage | GrainWireError, ri: str | None) -> GrainWireError | None:
+        """The error a command for the incarnation ``ri`` ended with, if any. Some also mean that the room is gone."""
         if isinstance(result, GrainWireError):
             return result
         if result.status == "error":
-            if result.code in ("room-not-found", "stale-room"):
+            # A command can wait while its room is created anew. The reply then speaks of a room this client has left
+            # behind, and not of the one it follows.
+            is_of_earlier_room = result.code == "stale-room" and ri != self._engine.current.ri
+            if result.code in ("room-not-found", "stale-room") and not is_of_earlier_room:
                 self.close(ClosedInfo(ClosedReason.LOST))
             elif result.code == "not-member":
                 self.close(ClosedInfo(ClosedReason.REMOVED))
@@ -457,10 +463,11 @@ class RoomCore:
             self.joined()
         elif result.code == "room-not-found":
             self.close(ClosedInfo(ClosedReason.LOST))
-        elif result.status == "rejected" or result.code == "not-member":
+        elif (result.status == "rejected" and result.code not in LIMITS) or result.code == "not-member":
             self.close(ClosedInfo(ClosedReason.REMOVED, result.reason))
         else:
-            # "unavailable" and the like: the room could not be reached just now (a silo is recovering, say).
+            # "unavailable" and the like: the room could not be reached just now (a silo is recovering, say), or the
+            # client joined too many rooms at once for the gateway's limit.
             self._rejoin_later()
 
     def _rejoin_later(self) -> None:
