@@ -124,8 +124,11 @@ repository root:
 
 ```bash
 docker build -f samples/Nightjar/Dockerfile -t nightjar .
-docker run --rm -p 5500:8080 nightjar
+docker run --rm -p 127.0.0.1:5500:8080 nightjar
 ```
+
+It is then on http://localhost:5500, for this machine only: the container speaks plain HTTP, and a player's secret must not
+cross a network that way. To let others in:
 
 - **One server, and only one.** A heist is in the memory of the server that made it, and this one knows no other. A
   restart ends the heists that are being played. For more servers, see [Hosting](../../docs/hosting.md#several-of-those).
@@ -138,9 +141,10 @@ docker run --rm -p 5500:8080 nightjar
 - **A limit for the heists.** `Nightjar__MaxHeists` (500 unless set) is how many there can be at once, and a connection is
   in one of them at most.
 - **A limit for each address.** `Nightjar__MaxConnectionsPerAddress` (50 unless set) keeps one visitor from taking all the
-  places: so many connections at once, twice as many in one go, and then so many new ones a minute. Players behind one router share an address. Behind a proxy every visitor seems to have the proxy's address, so
-  the proxy has to send `X-Forwarded-For`, and `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` makes the server believe it. Set
-  that only where nobody reaches the server past the proxy.
+  places: so many connections at once, twice as many in one go, and then so many new ones a minute. Players behind one
+  router share an address. Behind a proxy every visitor seems to have the proxy's address, so the proxy has to send
+  `X-Forwarded-For`, and `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` makes the server believe it. Set that only where
+  nobody reaches the server past the proxy.
 - **A small machine is enough.** With 200 heists at once, a container with one CPU and 512 MB used about 180 MB.
 
 ### On a server of your own

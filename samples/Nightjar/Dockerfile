@@ -2,7 +2,7 @@
 # server packages it is compiled against:
 #
 #   docker build -f samples/Nightjar/Dockerfile -t nightjar .
-#   docker run --rm -p 5500:8080 nightjar
+#   docker run --rm -p 127.0.0.1:5500:8080 nightjar
 
 FROM node:24-slim AS page
 WORKDIR /repo
