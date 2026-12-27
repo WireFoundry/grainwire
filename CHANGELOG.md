@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- The client for Python ([#102](https://github.com/WireFoundry/grainwire/issues/102)): a command that may have run is no
-  longer reported as refused when only a copy that was sent again was refused, a command for a room that was created again
+- The NuGet packages have an icon on nuget.org and in package managers.
+- The client for Python ([#102](https://github.com/WireFoundry/grainwire/issues/102)): a command that may have run, or may
+  run yet, is no longer reported as refused when only one of its copies was, a command for a room that was created again
   does not end the new one, and a limit of the gateway that passes ends no room. It takes `websockets` 15 to 17. See its
   [changelog](clients/python/CHANGELOG.md).
 
