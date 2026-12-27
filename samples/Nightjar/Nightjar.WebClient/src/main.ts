@@ -1,4 +1,4 @@
-import { connect, NotConnectedError, RejectedError } from "@grainwire/client";
+import { connect, ConnectError, NotConnectedError, RejectedError } from "@grainwire/client";
 import type { ClosedInfo, GrainWireClient, TypedRoom } from "@grainwire/client";
 import "@fontsource/caveat/latin-600.css";
 import "@fontsource/gloock/latin-400.css";
@@ -539,6 +539,8 @@ function whyNot(error: unknown): string {
   if (error instanceof Error && "code" in error && error.code === "room-not-found") return "There is no heist at this link any more.";
   if (error instanceof RejectedError) return "This heist has its two players already.";
   console.warn(error);
+  // 151 is MQTT's "quota exceeded": the server has as many players as it takes.
+  if (error instanceof ConnectError && error.reasonCode === 151) return "The museum is full of thieves tonight. Try again in a few minutes.";
   return "The server does not answer. Try again in a moment.";
 }
 

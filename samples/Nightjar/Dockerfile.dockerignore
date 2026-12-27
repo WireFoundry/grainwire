@@ -1,0 +1,15 @@
+# What the image is built from, and nothing else of the repository.
+*
+!.editorconfig
+!global.json
+!Directory.Build.props
+!Directory.Packages.props
+!clients/ts
+!src
+!samples/Nightjar
+**/bin
+**/obj
+**/node_modules
+**/dist
+**/wwwroot
+**/test-results

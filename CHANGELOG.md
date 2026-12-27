@@ -3,6 +3,8 @@
 ## Unreleased
 
 - The NuGet packages have an icon on nuget.org and in package managers.
+- The heist sample can be put online: a `Dockerfile` for the page and the server, a limit for all players together
+  (`Nightjar:MaxConnections`), and a Compose file for a server of your own (`samples/Nightjar/README.md`).
 
 ## 0.1.0-preview.1
 

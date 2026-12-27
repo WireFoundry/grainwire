@@ -117,6 +117,78 @@ behind a tab.
 - **Compare the two.** Open both pages with `?debug` (`http://localhost:5500/?debug#/h/…`): it shows the heist's clock,
   where the agent is, and how long a picture takes.
 
+## Put it online
+
+[`Dockerfile`](Dockerfile) makes one image of the page and the server, which runs wherever a container does. From the
+repository root:
+
+```bash
+docker build -f samples/Nightjar/Dockerfile -t nightjar .
+docker run --rm -p 5500:8080 nightjar
+```
+
+- **One server, and only one.** A heist is in the memory of the server that made it, and this one knows no other. A
+  restart ends the heists that are being played. For more servers, see [Hosting](../../docs/hosting.md#several-of-those).
+- **HTTPS in front of it**, from the host or a proxy that lets WebSockets through on `/mqtt` and cuts no connection that
+  is quiet for a minute. The page then connects with `wss://` by itself.
+- **A limit for everyone together.** Anyone can make up a secret, so the limits for each player hold nobody back.
+  `Nightjar__MaxConnections` (1,000 unless set) is how many players the server takes, and
+  `Nightjar__MaxTotalOutgoingBytes` (64 MiB) what may wait for all of them on slow networks. Who comes when it is full is
+  told to try again later. With 200 heists at once, a container with one CPU and 512 MB used about 180 MB.
+
+### On a server of your own
+
+[`deploy/compose.yaml`](deploy/compose.yaml) runs it with Docker on any Linux machine. It takes at most one CPU and 512 MB,
+and writes nothing to the disk but its logs. The image comes from the workflow
+[`nightjar.yml`](../../.github/workflows/nightjar.yml), so the server needs neither the source nor an SDK. Once, on
+GitHub:
+
+1. In the settings of the repository, under Secrets and variables, Actions, Variables, add `PUBLISH_GAME` with the value
+   `true`, and run the workflow **Heist game** on `main`.
+2. GitHub makes a new package private. In the organization's Packages, open `nightjar`, and in its settings change the
+   visibility to public. Then the server needs no password to get it.
+
+Point a name such as `play.example.com` to the server with an `A` record, copy `compose.yaml` to a folder there, and
+start it in one of two ways:
+
+- **Nothing else uses ports 80 and 443.** [Caddy](https://caddyserver.com) comes along, gets the certificate and renews it:
+
+  ```bash
+  echo "GAME_ADDRESS=play.example.com" > .env
+  docker compose --profile https up -d
+  ```
+
+- **A web server runs there already.** Start the game alone. It listens on `127.0.0.1:5500` (`GAME_PORT` in `.env` changes
+  the port), where only this machine reaches it:
+
+  ```bash
+  docker compose up -d
+  ```
+
+  Then add a site to the web server. For Caddy, that is `play.example.com { … }` with `reverse_proxy 127.0.0.1:5500` in it.
+  For nginx, with the certificate from the tool you use there:
+
+  ```nginx
+  server {
+      listen 443 ssl;
+      server_name play.example.com;
+      # ssl_certificate and ssl_certificate_key
+
+      location / {
+          proxy_pass http://127.0.0.1:5500;
+          proxy_http_version 1.1;
+          proxy_set_header Host $host;
+          proxy_set_header Upgrade $http_upgrade;
+          proxy_set_header Connection "upgrade";
+          # nginx cuts a connection that is quiet for 60 seconds, and a quiet player shows a sign of life as often.
+          proxy_read_timeout 180s;
+      }
+  }
+  ```
+
+For a new version, run `docker compose pull && docker compose up -d` (with `--profile https`, if you started it so). It
+ends the heists that are being played.
+
 ## What the sample leaves out
 
 - **Voice.** The two call each other.

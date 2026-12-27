@@ -1,0 +1,45 @@
+# The heist game on a server of your own. ../README.md, "Put it online", says how to use it.
+name: nightjar
+
+services:
+  game:
+    image: ghcr.io/wirefoundry/nightjar:latest
+    restart: unless-stopped
+    # For the web server of this machine alone: it brings HTTPS and passes the connections on.
+    ports:
+      - "127.0.0.1:${GAME_PORT:-5500}:8080"
+    environment:
+      Nightjar__MaxConnections: ${GAME_MAX_CONNECTIONS:-400}
+    # What it needs and no more, since it may not be alone on the machine.
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 256
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging: &logging
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  # Only with "--profile https": for a machine where nothing else listens on ports 80 and 443. It gets the certificate
+  # by itself and renews it.
+  https:
+    image: caddy:2
+    profiles: [https]
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${GAME_ADDRESS:-localhost} --to game:8080
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - certificates:/data
+    depends_on: [game]
+    logging: *logging
+
+volumes:
+  certificates:

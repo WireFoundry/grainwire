@@ -11,7 +11,7 @@ namespace GrainWire.Tests;
 /// Runs the heist sample's server in this process, on fresh ports and in Production, which its authenticator is made
 /// for. A player whose connection is gone is waited for three seconds, so that a test can see a heist end.
 /// </summary>
-public sealed class NightjarServerFixture : IAsyncLifetime
+public class NightjarServerFixture : IAsyncLifetime
 {
     private readonly int _httpPort = Ports.Next();
     private WebApplication? _app;
@@ -33,10 +33,16 @@ public sealed class NightjarServerFixture : IAsyncLifetime
                 ["Orleans:GatewayPort"] = Ports.Next().ToString(),
                 ["Nightjar:GraceSeconds"] = "3",
             });
+            Configure(builder);
             builder.Logging.ClearProviders();
             builder.Logging.SetMinimumLevel(LogLevel.Error);
         });
         await _app.StartAsync();
+    }
+
+    /// <summary>What a test class changes about the server.</summary>
+    protected virtual void Configure(WebApplicationBuilder builder)
+    {
     }
 
     public async Task DisposeAsync()

@@ -36,7 +36,13 @@ public static class NightjarServerHost
 
         // Before the gateway, which otherwise brings its own for development, where a player is who they say they are.
         builder.Services.AddSingleton<IConnectionAuthenticator, SeatAuthenticator>();
-        builder.Services.AddGrainWireGateway();
+        builder.Services.AddGrainWireGateway(gateway =>
+        {
+            // Anyone can make up a secret, so the limits for each player hold nobody back: these two are for all of them
+            // together. A new player who finds the server full is told so, and those who play are not disturbed.
+            gateway.MaxConnections = config.GetValue("Nightjar:MaxConnections", 1000);
+            gateway.MaxTotalOutgoingBytes = config.GetValue("Nightjar:MaxTotalOutgoingBytes", 64L * 1024 * 1024);
+        });
 
         WebApplication app = builder.Build();
 

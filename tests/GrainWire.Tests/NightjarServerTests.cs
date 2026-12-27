@@ -132,7 +132,8 @@ public sealed class NightjarServerTests(NightjarServerFixture server) : IAsyncLi
         // One is ready, twice even. That begins nothing.
         Assert.Equal("ok", (await agent.Command(room, "ready")).Status());
         Assert.Equal("ok", (await agent.Command(room, "ready")).Status());
-        Assert.Equal([Sides.Agent], DataOf<BriefingEvent>((await hacker.WaitForType(room, "briefing"))[^1]).Ready);
+        // The briefing that the hacker's own join began can reach them too. A client drops it, as older than its snapshot.
+        await hacker.WaitFor(_ => hacker.Of(room, "briefing") is [.., JsonElement last] && DataOf<BriefingEvent>(last).Ready is [Sides.Agent]);
         Assert.Equal("briefing", (await agent.Command(room, "go", new GoRequest(0, 3))).Code());
 
         // The other is ready while the first is away: it begins when they are back.
