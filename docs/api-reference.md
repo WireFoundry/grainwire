@@ -272,11 +272,13 @@ are the ones a member gets: the handler's own code or `rejected`, `forbidden`, `
 
 ### Events for the server
 
-**Not usable yet.** The types are there to compile against. `SendToServer` throws `NotSupportedException`, and no host
-registers `IRoomEvents`.
+**Nobody can subscribe yet.** Rooms send these events, but no host registers `IRoomEvents`. Its types are there to compile
+against.
 
-A room will tell server code what has changed with `SendToServer(topic, name, data)`, and `IRoomEvents` will subscribe
-to one topic of one room.
+A room tells server code what has changed with `SendToServer(topic, name, data)`, and `IRoomEvents` will subscribe
+to one topic of one room. The event leaves the room once the operation that sent it has committed, and members get nothing
+of it. One operation sends at most 64 of these events, with at most 256 KiB of payloads together. Past that `SendToServer`
+throws `InvalidOperationException`.
 [The design](specs/2026-12-27-room-events-for-server-code-amendment-design.md) says what is promised, how to recover
 from a loss, and the limits.
 
