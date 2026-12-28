@@ -27,11 +27,6 @@ internal sealed class RoomEvents : IRoomEvents, IRoomEventObserver, IDisposable
     // Until the room has said how long its lease is: the default of RoomOptions.LeaseTimeout.
     private static readonly TimeSpan s_assumedLease = TimeSpan.FromSeconds(25);
 
-    // What an app sets as the lease comes from the room unchecked. Outside these bounds the process would renew without
-    // a pause, or wait longer than a timer can.
-    private static readonly TimeSpan s_shortestLease = TimeSpan.FromMilliseconds(250);
-    private static readonly TimeSpan s_longestLease = TimeSpan.FromDays(1);
-
     // How long a host that stops waits for the rooms to hear it.
     private static readonly TimeSpan s_farewell = TimeSpan.FromSeconds(2);
 
@@ -106,10 +101,13 @@ internal sealed class RoomEvents : IRoomEvents, IRoomEventObserver, IDisposable
         using CancellationTokenSource wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopping.Token);
         while (true)
         {
-            (Lease lease, long number, RoomEventSubscription subscription) = Begin(room, incarnation, topic);
-            long askedAt = _time.GetTimestamp();
+            (Lease lease, long number, RoomEventSubscription subscription, long askedAt) = Begin(room, incarnation, topic);
             Task<RoomEventSubscribeReply> asked = Ask(lease.Grain,
-                new RoomEventSubscribeRequest { Process = process, Incarnation = incarnation, Topic = topic, Number = number });
+                new RoomEventSubscribeRequest
+                {
+                    Process = process, Incarnation = incarnation, Topic = topic, Number = number,
+                    Lowest = _readers.Lowest(room, incarnation) ?? number
+                });
             RoomEventSubscribeReply reply;
             try
             {
@@ -136,7 +134,8 @@ internal sealed class RoomEvents : IRoomEvents, IRoomEventObserver, IDisposable
             }
 
             // A confirmation that was under way for a whole lease is one the room may have forgotten again.
-            if (Heard(lease, askedAt, reply.Lease))
+            Heard(lease, reply.Lease);
+            if (_time.GetElapsedTime(askedAt) >= reply.Lease)
             {
                 _readers.Doubt(room, incarnation, [number]);
             }
@@ -270,7 +269,8 @@ internal sealed class RoomEvents : IRoomEvents, IRoomEventObserver, IDisposable
     }).ConfigureAwait(false);
 
     /// <summary>Makes a pending subscription and, for the first one to a room, the room's lease.</summary>
-    private (Lease Lease, long Number, RoomEventSubscription Subscription) Begin(RoomAddress room, string incarnation, string topic)
+    private (Lease Lease, long Number, RoomEventSubscription Subscription, long AskedAt) Begin(
+        RoomAddress room, string incarnation, string topic)
     {
         lock (_gate)
         {
@@ -284,20 +284,21 @@ internal sealed class RoomEvents : IRoomEvents, IRoomEventObserver, IDisposable
                 throw Refused(RoomEventsRefusedException.TooManySubscriptions);
             }
 
-            (long number, RoomEventSubscription subscription) = _readers.Add(room, incarnation, topic);
+            // Within the gate, so that it is never earlier than a lease's KnownFrom.
+            long askedAt = _time.GetTimestamp();
+            (long number, RoomEventSubscription subscription) = _readers.Add(room, incarnation, topic, askedAt);
             if (!_leases.TryGetValue((room, incarnation), out Lease? lease))
             {
-                long now = _time.GetTimestamp();
                 lease = new Lease(this, room, incarnation, _grains.GetGrain<IRoomEventGrain>(room.ToGrainId()))
                 {
-                    Length = s_assumedLease, HeardFrom = now, RenewedAt = now
+                    Length = s_assumedLease, KnownFrom = askedAt, RenewedAt = askedAt
                 };
                 lease.Timer = CreateTimer(lease);
                 _leases[(room, incarnation)] = lease;
                 Arm(lease);
             }
 
-            return (lease, number, subscription);
+            return (lease, number, subscription, askedAt);
         }
     }
 
@@ -320,7 +321,7 @@ internal sealed class RoomEvents : IRoomEvents, IRoomEventObserver, IDisposable
     private void Arm(Lease lease)
     {
         TimeSpan wait = RenewInterval(lease.Length) - _time.GetElapsedTime(lease.RenewedAt);
-        TimeSpan left = lease.Length - _time.GetElapsedTime(lease.HeardFrom);
+        TimeSpan left = lease.Length - _time.GetElapsedTime(lease.KnownFrom);
         wait = left < wait ? left : wait;
 
         // Up to the next millisecond, which is what a timer counts in: one that fired a little early would find nothing due.
@@ -330,31 +331,25 @@ internal sealed class RoomEvents : IRoomEvents, IRoomEventObserver, IDisposable
     private static TimeSpan RenewInterval(TimeSpan lease) => lease * 0.4 < LongestRenewInterval ? lease * 0.4 : LongestRenewInterval;
 
     /// <summary>
-    /// Notes that the room has answered a request.
+    /// Notes how long the room says its lease is. Nothing else follows from an answer for the lease as a whole: a new
+    /// subscription puts off neither the next renewal nor the end of those made before, which the room may have lost.
     /// </summary>
-    /// <param name="lease">The room's lease.</param>
-    /// <param name="askedAt">When the request was made: the room has heard from the process no earlier than that.</param>
-    /// <param name="length">How long the room says its lease is.</param>
-    /// <returns>True when the answer is so late that the lease the room counted from the request has run out again.</returns>
-    private bool Heard(Lease lease, long askedAt, TimeSpan length)
+    private void Heard(Lease lease, TimeSpan length)
     {
-        length = length < s_shortestLease ? s_shortestLease : length > s_longestLease ? s_longestLease : length;
         lock (_gate)
         {
-            // Not the time of the next renewal: this answer says nothing about the subscriptions made before, and an app
-            // that keeps subscribing must not put off the renewal that does.
             lease.Length = length;
-            lease.HeardFrom = Math.Max(lease.HeardFrom, askedAt);
             if (!lease.Ended)
             {
                 Arm(lease);
             }
         }
-
-        return _time.GetElapsedTime(askedAt) >= length;
     }
 
-    /// <summary>The timer's callback: gives up a room that has not answered for a whole lease, and renews when it is time.</summary>
+    /// <summary>
+    /// The timer's callback: gives up the subscriptions the room has not answered for in a whole lease, and renews when it is
+    /// time.
+    /// </summary>
     private void Tick(Lease lease)
     {
         List<RoomEventSubscription> lost = [];
@@ -365,19 +360,16 @@ internal sealed class RoomEvents : IRoomEvents, IRoomEventObserver, IDisposable
                 return;
             }
 
-            if (_time.GetElapsedTime(lease.HeardFrom) >= lease.Length)
+            if (_time.GetElapsedTime(lease.KnownFrom) >= lease.Length)
             {
-                lost = _readers.Lose(lease.Room, lease.Incarnation);
-
-                // For those that still wait for their confirmation, and those that come: a new time begins.
-                lease.HeardFrom = _time.GetTimestamp();
+                lost = _readers.Lose(lease.Room, lease.Incarnation, knownFrom => _time.GetElapsedTime(knownFrom) >= lease.Length);
             }
         }
 
         if (lost.Count > 0)
         {
-            _log.LogDebug("Room {RoomType}/{Room} has not answered for {Lease}: {Count} subscriptions to its events end.",
-                lease.Room.Type, _logIds.Room(lease.Room), lease.Length, lost.Count);
+            _log.LogDebug("Room {RoomType}/{Room} has not answered for {Count} subscriptions to its events for {Lease}: they end.",
+                lease.Room.Type, _logIds.Room(lease.Room), lost.Count, lease.Length);
             foreach (RoomEventSubscription subscription in lost)
             {
                 subscription.Finish(RoomEventsEnd.Interrupted);
@@ -390,6 +382,12 @@ internal sealed class RoomEvents : IRoomEvents, IRoomEventObserver, IDisposable
             if (lease.Ended)
             {
                 return;
+            }
+
+            // Now, once the lost ones are gone. Whoever comes later is asked for later.
+            if (_time.GetElapsedTime(lease.KnownFrom) >= lease.Length)
+            {
+                lease.KnownFrom = _readers.OldestKnownFrom(lease.Room, lease.Incarnation) ?? _time.GetTimestamp();
             }
 
             // There is no lease without a subscription, and no subscription without the process.
@@ -420,8 +418,8 @@ internal sealed class RoomEvents : IRoomEvents, IRoomEventObserver, IDisposable
             Task<RoomEventRenewReply> asked = lease.Grain.RenewEvents(request);
             Forget(asked);
             RoomEventRenewReply reply = await asked.WaitAsync(lease.Length, _time).ConfigureAwait(false);
-            Heard(lease, askedAt, reply.Lease);
-            _readers.Renewed(lease.Room, request, reply);
+            Heard(lease, reply.Lease);
+            _readers.Renewed(lease.Room, request, reply, askedAt);
         }
         catch (Exception ex)
         {
@@ -466,8 +464,8 @@ internal sealed class RoomEvents : IRoomEvents, IRoomEventObserver, IDisposable
     }
 
     /// <summary>
-    /// Asks the room to remove a subscription, one way. When that is lost, the next renewal or the end of the lease does
-    /// the same.
+    /// Asks the room to remove a subscription, one way. When that is lost, the next renewal, the next request to subscribe or
+    /// the end of the lease does the same.
     /// </summary>
     private void Unsubscribe(RoomEventSubscription subscription, long number)
     {
@@ -530,8 +528,9 @@ internal sealed class RoomEvents : IRoomEvents, IRoomEventObserver, IDisposable
         // How long the room keeps the subscriptions after it last heard from the process.
         public TimeSpan Length;
 
-        // When the latest request was made that the room has answered: the lease counts from here.
-        public long HeardFrom;
+        // No subscription was answered for earlier than here, so none ends before a lease has passed since. It may be later
+        // for all of them by now: the timer's callback looks.
+        public long KnownFrom;
 
         // When the latest renewal was made.
         public long RenewedAt;

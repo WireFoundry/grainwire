@@ -1510,7 +1510,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IRoomEventGrain, II
     /// <inheritdoc />
     Task<RoomEventSubscribeReply> IRoomEventGrain.SubscribeEvents(RoomEventSubscribeRequest request)
     {
-        RoomEventSubscribeReply reply = new() { Lease = _options.LeaseTimeout };
+        RoomEventSubscribeReply reply = new() { Lease = RoomEventRegistrations.LeaseFor(_options.LeaseTimeout) };
         if (!Record.Exists)
         {
             DeactivateOnIdle();
@@ -1537,7 +1537,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IRoomEventGrain, II
     /// <inheritdoc />
     Task<RoomEventRenewReply> IRoomEventGrain.RenewEvents(RoomEventRenewRequest request)
     {
-        RoomEventRenewReply reply = new() { Lease = _options.LeaseTimeout };
+        RoomEventRenewReply reply = new() { Lease = RoomEventRegistrations.LeaseFor(_options.LeaseTimeout) };
         if (!Record.Exists)
         {
             DeactivateOnIdle();
@@ -2695,7 +2695,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IRoomEventGrain, II
         if (_eventRegistrations is { } registrations)
         {
             // Nobody is told and nothing is saved, so this needs no operation.
-            registrations.DropExpired(_options.LeaseTimeout);
+            registrations.DropExpired(RoomEventRegistrations.LeaseFor(_options.LeaseTimeout));
             CountListeners(registrations);
         }
 

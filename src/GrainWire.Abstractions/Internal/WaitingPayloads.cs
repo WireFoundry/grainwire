@@ -1,8 +1,8 @@
 namespace GrainWire.Internal;
 
 /// <summary>
-/// How many bytes of payloads wait in the subscriptions of a process that have not ended, with a limit for all of them
-/// together. An event that goes to several subscriptions counts for each. Safe for concurrent use.
+/// How many bytes of payloads wait in the subscriptions of a process, with a limit for all of them together. One that has
+/// ended counts until its events are read or dropped. An event that goes to several subscriptions counts for each. Safe for concurrent use.
 /// </summary>
 /// <param name="limit">The most bytes that may wait.</param>
 internal sealed class WaitingPayloads(long limit = WaitingPayloads.MaxBytes)

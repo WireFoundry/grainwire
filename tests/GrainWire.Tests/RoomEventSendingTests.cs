@@ -311,7 +311,7 @@ public class RoomEventSendingTests(ClusterFixture fixture)
         RoomEventReaders readers = new(new JsonRoomSerializer());
         ReadersObserver observer = new(readers);
         RoomEventProcess process = new() { Id = "p1", Observer = fixture.Cluster.Client.CreateObjectReference<IRoomEventObserver>(observer) };
-        (long number, RoomEventSubscription subscription) = readers.Add(room, incarnation, Topic);
+        (long number, RoomEventSubscription subscription) = readers.Add(room, incarnation, Topic, askedAt: 0);
         await fixture.Cluster.Client.GetGrain<IRoomEventGrain>(room.ToGrainId()).SubscribeEvents(new RoomEventSubscribeRequest { Process = process, Incarnation = incarnation, Topic = Topic, Number = number });
         Assert.True(readers.Confirm(subscription, number));
 

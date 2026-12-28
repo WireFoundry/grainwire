@@ -217,6 +217,10 @@ public sealed class PersistentTrustingScriptedRoom : ScriptedRoom;
 [RoomType("scripted-lease")]
 public sealed class ShortLeaseScriptedRoom : ScriptedRoom;
 
+/// <summary>In memory, with a lease shorter than any that listening processes can keep, checked every 10 ms.</summary>
+[RoomType("scripted-tiny-lease")]
+public sealed class TinyLeaseScriptedRoom : ScriptedRoom;
+
 /// <summary>The settings of the rooms that send events to server code.</summary>
 public static class EventRooms
 {
@@ -231,6 +235,11 @@ public static class EventRooms
         {
             o.LeaseTimeout = TimeSpan.FromMilliseconds(900);
             o.LeaseCheckInterval = TimeSpan.FromMilliseconds(100);
+        })
+        .ConfigureRoom("scripted-tiny-lease", o =>
+        {
+            o.LeaseTimeout = TimeSpan.FromMilliseconds(50);
+            o.LeaseCheckInterval = TimeSpan.FromMilliseconds(10);
         })
         .ConfigureRoom("scripted-none", o => o.Rollback = RollbackMode.None)
         .ConfigureRoom("pscripted-none", o =>

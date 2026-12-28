@@ -82,6 +82,13 @@ internal sealed class RoomEventSubscribeRequest
     /// late request about one subscription cannot touch a later one to the same topic.
     /// </summary>
     [Id(3)] public long Number { get; set; }
+
+    /// <summary>
+    /// The lowest number the process still has for this incarnation of the room. The room removes its registrations below
+    /// it: they were given up, and the requests to remove them were lost. An app whose subscriptions are all short makes no
+    /// renewal that could tell.
+    /// </summary>
+    [Id(4)] public long Lowest { get; set; }
 }
 
 /// <summary>The answer to a <see cref="RoomEventSubscribeRequest"/>.</summary>

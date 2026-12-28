@@ -113,6 +113,10 @@ listens to has a timer of its own, so a room that does not answer holds up no ot
   late never reaches a subscription to the same topic that was made after it.
 - **An end names its numbers too.** A late `Interrupted` from an earlier activation ends the subscriptions that
   activation had, and none that was made since.
+- **A request to subscribe names the lowest number the process still has for that room.** The room removes the process's
+  registrations below it. Every request to subscribe renews the lease of the process, and an app whose subscriptions are all
+  shorter than 10 s makes no renewal: a registration whose removal was lost would stay for as long as the app goes on.
+  Numbers below the lowest never come back, so such a request can arrive however late.
 - **A late request to remove a subscription** cannot remove a later one to the same topic. A request to subscribe that
   arrives after the request to remove it leaves a registration nobody wants. The process passes over what comes for it, and
   the next renewal removes it.
@@ -123,14 +127,16 @@ listens to has a timer of its own, so a room that does not answer holds up no ot
   `LeaseCheckInterval` (default 5 s), as for gateways. So it has forgotten a process that died after at most 30 s.
 - The room tells the process how long the lease is. The process renews every 10 s, or after two fifths of the lease when
   that is sooner. It also renews while it only waits for a confirmation.
-- When the room has not answered for a whole lease, counted from the start of the last request it did answer, the
-  process ends its confirmed subscriptions to it as `Interrupted`, and trusts no confirmation it still waits for.
+- When the room has not answered for a subscription for a whole lease, the process ends it as `Interrupted`. This counts for
+  each one from the start of the last request whose answer said that the room has it: its own, or a renewal that listed it.
+  A confirmation of another subscription does not count: the room can have started again before, and lost this one.
 - A confirmation that was under way for a whole lease itself is not trusted either: the room may have forgotten the
   subscription again. The process subscribes with another number.
 - A new subscription does not put off the renewal. Its answer says nothing about those made before, and an app that keeps
   subscribing would never find out that the room had lost them.
-- `LeaseTimeout` comes from the app. The process takes one under 250 ms as 250 ms and one over a day as a day, so that it
-  neither renews without a pause nor sets a timer to what a timer cannot have.
+- `LeaseTimeout` comes from the app. For listening processes the room takes one under 250 ms as 250 ms and one over a day as a
+  day, so that they neither renew without a pause nor set a timer to what a timer cannot have. It keeps to that lease itself
+  and tells it to the process, so both count with the same one.
 - A room stays active as long as somebody listens, since the renewals are calls like any other. An in-memory room still ends
   with its last member.
 
@@ -180,7 +186,7 @@ set.
 - **Why the end and not a mark for a gap.** With a mark there would be two ways to recover, one of them easy to
   overlook. A subscription that ended cannot be overlooked, and starting again is the path every app needs anyway.
 - **Disposing does not wait for the room.** The request to remove the registration is one-way. When it is lost, the next
-  renewal or the end of the lease does the same.
+  renewal, the next request to subscribe or the end of the lease does the same.
 - **Canceling `SubscribeAsync`** leaves no subscription behind. A registration the room has made by then is removed in
   the same way.
 - **Canceling a read** ends only the read. The events stay.
@@ -208,10 +214,10 @@ set.
 | Subscriptions in one process | 10,000 | `too-many-subscriptions`, without asking the room |
 | Events that wait in one subscription | 256 | `Overflow` |
 | Their payloads together | 256 KiB | `Overflow` |
-| Payloads that wait in all subscriptions of a process that have not ended | 64 MiB | `Overflow` of the subscription the event was for |
+| Payloads that wait in all subscriptions of a process | 64 MiB | `Overflow` of the subscription the event was for |
 
-A subscription that has ended counts no more, though its events can still be read: nothing is added to it, and an app that
-forgets one must not take its share from the others for good.
+A subscription that ended as `Interrupted` or `RoomClosed` counts until its events are read, or dropped by disposing it. So an
+app has to dispose the ones that have ended, too.
 
 One operation always fits into a subscription that has nothing waiting. The limits are constants. They become options
 when an app needs others.

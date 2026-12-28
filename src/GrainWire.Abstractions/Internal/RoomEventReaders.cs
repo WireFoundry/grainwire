@@ -2,7 +2,7 @@ namespace GrainWire.Internal;
 
 /// <summary>
 /// The process's side of the subscriptions to rooms' events: gives each its number, brings it what is meant for it, and
-/// knows which confirmations can be trusted. It calls no room and knows no clock.
+/// knows which confirmations can be trusted. It calls no room and knows no clock: the times are timestamps of the caller's.
 /// </summary>
 /// <remarks>
 /// A subscription is pending until the room's confirmation has arrived. What arrives before it can mean that the room does
@@ -22,7 +22,7 @@ internal sealed class RoomEventReaders(IRoomSerializer serializer, Action<RoomEv
     private readonly Lock _lock = new();
 
     // The subscriptions that have not ended, by room and incarnation and then by number. A room without one has no entry.
-    private readonly Dictionary<(RoomAddress Room, string Incarnation), Dictionary<long, Reader>> _rooms = [];
+    private readonly Dictionary<(RoomAddress Room, string Incarnation), SortedDictionary<long, Reader>> _rooms = [];
     private int _count;
     private long _last;
 
@@ -58,7 +58,7 @@ internal sealed class RoomEventReaders(IRoomSerializer serializer, Action<RoomEv
             Dictionary<string, int> confirmed = new(StringComparer.Ordinal);
             lock (_lock)
             {
-                foreach (((RoomAddress room, _), Dictionary<long, Reader> readers) in _rooms)
+                foreach (((RoomAddress room, _), SortedDictionary<long, Reader> readers) in _rooms)
                 {
                     int count = readers.Values.Count(reader => reader.Confirmed);
                     if (count > 0)
@@ -90,21 +90,54 @@ internal sealed class RoomEventReaders(IRoomSerializer serializer, Action<RoomEv
     /// <param name="room">The room.</param>
     /// <param name="incarnation">The room's incarnation.</param>
     /// <param name="topic">The topic.</param>
+    /// <param name="askedAt">When the room is asked for it, which is now.</param>
     /// <returns>Its number, for the request to the room, and the subscription.</returns>
-    public (long Number, RoomEventSubscription Subscription) Add(RoomAddress room, string incarnation, string topic)
+    public (long Number, RoomEventSubscription Subscription) Add(RoomAddress room, string incarnation, string topic, long askedAt)
     {
         lock (_lock)
         {
             long number = ++_last;
             RoomEventSubscription subscription = new(room, incarnation, topic, serializer, _waiting, it => Remove(it, number));
-            if (!_rooms.TryGetValue((room, incarnation), out Dictionary<long, Reader>? readers))
+            if (!_rooms.TryGetValue((room, incarnation), out SortedDictionary<long, Reader>? readers))
             {
                 _rooms[(room, incarnation)] = readers = [];
             }
 
-            readers.Add(number, new Reader(subscription));
+            readers.Add(number, new Reader(subscription) { KnownFrom = askedAt });
             _count++;
             return (number, subscription);
+        }
+    }
+
+    /// <summary>
+    /// The lowest number of a subscription to an incarnation of a room that has not ended. Lower ones never come back, so
+    /// a request that names it can arrive however late.
+    /// </summary>
+    /// <param name="room">The room.</param>
+    /// <param name="incarnation">The room's incarnation.</param>
+    /// <returns>The number, or null when there is none.</returns>
+    public long? Lowest(RoomAddress room, string incarnation)
+    {
+        lock (_lock)
+        {
+            return _rooms.TryGetValue((room, incarnation), out SortedDictionary<long, Reader>? readers) ? readers.Keys.First() : null;
+        }
+    }
+
+    /// <summary>
+    /// When the request was made that the room has answered for the subscription it has answered for the longest time ago,
+    /// those that wait for their confirmation included.
+    /// </summary>
+    /// <param name="room">The room.</param>
+    /// <param name="incarnation">The room's incarnation.</param>
+    /// <returns>The time, or null when there is no subscription, or only some whose confirmation is worth nothing.</returns>
+    public long? OldestKnownFrom(RoomAddress room, string incarnation)
+    {
+        lock (_lock)
+        {
+            return _rooms.TryGetValue((room, incarnation), out SortedDictionary<long, Reader>? readers)
+                ? readers.Values.Where(reader => !reader.Doubtful).Min(reader => (long?)reader.KnownFrom)
+                : null;
         }
     }
 
@@ -150,7 +183,7 @@ internal sealed class RoomEventReaders(IRoomSerializer serializer, Action<RoomEv
         lock (_lock)
         {
             request.UpTo = _last;
-            if (_rooms.TryGetValue((room, incarnation), out Dictionary<long, Reader>? readers))
+            if (_rooms.TryGetValue((room, incarnation), out SortedDictionary<long, Reader>? readers))
             {
                 foreach ((long number, Reader reader) in readers)
                 {
@@ -168,9 +201,20 @@ internal sealed class RoomEventReaders(IRoomSerializer serializer, Action<RoomEv
     /// <param name="room">The room.</param>
     /// <param name="request">The renewal.</param>
     /// <param name="reply">The answer.</param>
-    public void Renewed(RoomAddress room, RoomEventRenewRequest request, RoomEventRenewReply reply)
+    /// <param name="askedAt">When the renewal was made: the room had its subscriptions no earlier than that.</param>
+    public void Renewed(RoomAddress room, RoomEventRenewRequest request, RoomEventRenewReply reply, long askedAt)
     {
         HashSet<long> missing = reply.RoomExists ? [.. reply.Unknown] : [.. request.Numbers, .. request.Pending];
+        lock (_lock)
+        {
+            foreach (long number in request.Numbers.Concat(request.Pending).Where(number => !missing.Contains(number)))
+            {
+                if (Reading(room, request.Incarnation, number) is { } reader)
+                {
+                    reader.KnownFrom = Math.Max(reader.KnownFrom, askedAt);
+                }
+            }
+        }
 
         // Confirmed before the renewal was made, so registered before the room answered it: it was lost.
         End(room, request.Incarnation, request.Numbers.Where(missing.Contains), reply.RoomExists ? RoomEventsEnd.Interrupted : RoomEventsEnd.RoomClosed);
@@ -181,20 +225,22 @@ internal sealed class RoomEventReaders(IRoomSerializer serializer, Action<RoomEv
     }
 
     /// <summary>
-    /// Gives up what the room is not known to have any more, because it has not answered for a whole lease: the confirmed
-    /// ones are to end, and no confirmation still on its way counts.
+    /// Gives up the subscriptions the room is not known to have any more, because it has not answered for them for a whole
+    /// lease: the confirmed ones are to end, and the confirmation of a pending one does not count when it comes. That the
+    /// room has answered for others says nothing about them: it can have started again before.
     /// </summary>
     /// <param name="room">The room.</param>
     /// <param name="incarnation">The room's incarnation.</param>
+    /// <param name="expired">Whether a whole lease has passed since a time.</param>
     /// <returns>The confirmed ones, for the caller to end once it holds no lock.</returns>
-    public List<RoomEventSubscription> Lose(RoomAddress room, string incarnation)
+    public List<RoomEventSubscription> Lose(RoomAddress room, string incarnation, Func<long, bool> expired)
     {
         List<RoomEventSubscription> confirmed = [];
         lock (_lock)
         {
-            if (_rooms.TryGetValue((room, incarnation), out Dictionary<long, Reader>? readers))
+            if (_rooms.TryGetValue((room, incarnation), out SortedDictionary<long, Reader>? readers))
             {
-                foreach (Reader reader in readers.Values)
+                foreach (Reader reader in readers.Values.Where(reader => expired(reader.KnownFrom)))
                 {
                     if (reader.Confirmed)
                     {
@@ -284,7 +330,7 @@ internal sealed class RoomEventReaders(IRoomSerializer serializer, Action<RoomEv
 
     // Called with the lock held.
     private Reader? Reading(RoomAddress room, string incarnation, long number) =>
-        _rooms.TryGetValue((room, incarnation), out Dictionary<long, Reader>? readers) ? readers.GetValueOrDefault(number) : null;
+        _rooms.TryGetValue((room, incarnation), out SortedDictionary<long, Reader>? readers) ? readers.GetValueOrDefault(number) : null;
 
     private void Remove(RoomEventSubscription subscription, long number)
     {
@@ -292,7 +338,7 @@ internal sealed class RoomEventReaders(IRoomSerializer serializer, Action<RoomEv
         lock (_lock)
         {
             (RoomAddress, string) key = (subscription.Room, subscription.Incarnation);
-            if (!_rooms.TryGetValue(key, out Dictionary<long, Reader>? readers) || !readers.Remove(number, out reader))
+            if (!_rooms.TryGetValue(key, out SortedDictionary<long, Reader>? readers) || !readers.Remove(number, out reader))
             {
                 return;
             }
@@ -311,6 +357,10 @@ internal sealed class RoomEventReaders(IRoomSerializer serializer, Action<RoomEv
     private sealed class Reader(RoomEventSubscription subscription)
     {
         public readonly RoomEventSubscription Subscription = subscription;
+
+        // When the last request was made whose answer says that the room has it. For a pending one that is the request to
+        // register it, as if it had been answered.
+        public long KnownFrom;
 
         // The room's confirmation has arrived, and nothing before it said otherwise.
         public bool Confirmed;

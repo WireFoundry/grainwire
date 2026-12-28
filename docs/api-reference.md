@@ -282,7 +282,7 @@ from a loss, and the limits.
 | Type | Purpose |
 |---|---|
 | `IRoomEvents` | `SubscribeAsync(room, incarnation, topic, cancellationToken)` returns a `RoomEventSubscription` once the room has confirmed it. `incarnation` is the `Incarnation` of the room to listen to: another one is refused. Canceling leaves no subscription behind. Once the host stops, it throws `ObjectDisposedException`. |
-| `RoomEventSubscription` | `ReadAllAsync(cancellationToken)` gives the events until the subscription ends, to one reader at a time. `End` says why it ended, `DisposeAsync()` ends it. |
+| `RoomEventSubscription` | `ReadAllAsync(cancellationToken)` gives the events until the subscription ends, to one reader at a time. `End` says why it ended, `DisposeAsync()` ends it. Dispose it also when it has ended: what nobody has read counts for the 64 MiB of payloads that may wait in a process. |
 | `RoomServerEvent` | `Room`, `Incarnation`, `Topic`, `Name` and `Data` (a `RoomPayload`). |
 | `RoomEventsEnd` | `Disposed` (by the app, or its host stopped), `Overflow` (the reader was too slow), `Interrupted` (events may be missing) or `RoomClosed`. After `Overflow` and `Interrupted`, subscribe again and then read the room. |
 | `RoomEventsRefusedException` | There is no subscription. `Code` is `room-not-found`, `stale-room` or `too-many-subscriptions`. |

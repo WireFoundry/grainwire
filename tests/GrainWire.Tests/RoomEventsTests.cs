@@ -184,7 +184,7 @@ public sealed class RoomEventsTests : IDisposable
     public async Task A_room_with_a_shorter_lease_is_renewed_after_two_fifths_of_it()
     {
         FakeEventRoom room = _rooms.Room();
-        room.Lease = TimeSpan.FromSeconds(5);
+        room.LeaseTimeout = TimeSpan.FromSeconds(5);
         await Subscribe(room);
 
         Pass(1.999);
@@ -200,7 +200,7 @@ public sealed class RoomEventsTests : IDisposable
     public async Task A_lease_no_app_should_set_neither_stops_the_renewals_nor_lets_them_follow_without_a_pause(int days)
     {
         FakeEventRoom room = _rooms.Room();
-        room.Lease = TimeSpan.FromDays(days);
+        room.LeaseTimeout = TimeSpan.FromDays(days);
         RoomEventSubscription subscription = await Subscribe(room);
 
         Pass(0.099);
@@ -258,6 +258,117 @@ public sealed class RoomEventsTests : IDisposable
         Assert.Equal(0, _rooms.Time.Timers);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Confirmations_of_later_subscriptions_do_not_keep_a_lost_one_alive_when_no_renewal_is_answered(bool hangs)
+    {
+        FakeEventRoom room = _rooms.Room();
+        RoomEventSubscription lost = await Subscribe(room);
+        room.StartAgain();
+        room.OnRenew = _ => hangs
+            ? new TaskCompletionSource<RoomEventRenewReply>().Task
+            : Task.FromException<RoomEventRenewReply>(new TimeoutException("no answer"));
+        List<RoomEventSubscription> later = [];
+        for (int i = 0; i < 4; i++)
+        {
+            Pass(5);
+            later.Add(await Subscribe(room));
+        }
+
+        Pass(4.999);
+        Assert.Null(lost.End);
+        Pass(0.001);
+        Assert.Equal(RoomEventsEnd.Interrupted, lost.End);
+        Assert.All(later, subscription => Assert.Null(subscription.End));
+
+        // Each later one ends a lease after its own request, at 5, 10, 15 and 20 s. The renewal at 40 s, the first that is
+        // answered, comes in time for the last one.
+        Pass(5);
+        Assert.Equal([RoomEventsEnd.Interrupted, null, null, null], later.Select(subscription => subscription.End));
+        room.OnRenew = null;
+        Pass(60);
+        Assert.Equal([RoomEventsEnd.Interrupted, RoomEventsEnd.Interrupted, RoomEventsEnd.Interrupted, null],
+            later.Select(subscription => subscription.End));
+    }
+
+    [Fact]
+    public async Task A_lost_removal_is_made_good_by_the_next_subscription_when_all_are_too_short_for_a_renewal()
+    {
+        FakeEventRoom room = _rooms.Room();
+        room.LoseUnsubscribes = 1;
+        await (await Subscribe(room)).DisposeAsync();
+        Assert.Equal(1, room.Subscriptions);
+
+        for (int i = 0; i < 8; i++)
+        {
+            Pass(4);
+            room.CheckLeases();
+            RoomEventSubscription next = await Subscribe(room);
+            Assert.Equal(1, room.Subscriptions);
+            Pass(1);
+            await next.DisposeAsync();
+            Assert.Equal(0, room.Subscriptions);
+        }
+
+        Assert.Empty(room.Renewals);
+    }
+
+    [Fact]
+    public async Task A_lost_removal_is_made_good_also_when_the_short_subscriptions_overlap_and_no_renewal_is_answered()
+    {
+        FakeEventRoom room = _rooms.Room();
+        room.OnRenew = _ => Task.FromException<RoomEventRenewReply>(new TimeoutException("no answer"));
+        room.LoseUnsubscribes = 1;
+        RoomEventSubscription last = await Subscribe(room);
+        for (int i = 0; i < 8; i++)
+        {
+            Pass(5);
+            room.CheckLeases();
+            RoomEventSubscription next = await Subscribe(room);
+            await last.DisposeAsync();
+            last = next;
+        }
+
+        Assert.NotEmpty(room.Renewals);
+        Assert.Equal(1, room.Subscriptions);
+        Assert.Null(last.End);
+    }
+
+    [Fact]
+    public async Task A_very_short_lease_is_the_same_one_for_the_room_and_the_process()
+    {
+        FakeEventRoom room = _rooms.Room();
+        room.LeaseTimeout = TimeSpan.FromMilliseconds(50);
+        TaskCompletionSource answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        room.OnSubscribe = async request =>
+        {
+            RoomEventSubscribeReply reply = room.Register(request);
+            await answer.Task;
+            return reply;
+        };
+        void PassAndCheck(int times)
+        {
+            for (int i = 0; i < times; i++)
+            {
+                Pass(0.01);
+                room.CheckLeases();
+            }
+        }
+
+        Task<RoomEventSubscription> subscribing = _rooms.Events.SubscribeAsync(room.Address, "i1", "task-1");
+        await Until(() => room.Calls.Count == 1, "the request");
+        PassAndCheck(8);
+        answer.SetResult();
+        RoomEventSubscription subscription = await subscribing.WaitAsync(s_limit);
+        Assert.Equal(1, room.Subscriptions);
+
+        PassAndCheck(200);
+        Assert.Equal(1, room.Subscriptions);
+        Assert.Null(subscription.End);
+        Assert.Equal(["+1"], room.Calls);
+    }
+
     [Fact]
     public async Task What_a_renewal_leaves_out_is_removed_when_the_request_to_remove_it_was_lost()
     {
@@ -296,7 +407,7 @@ public sealed class RoomEventsTests : IDisposable
 
         // Asked at 10 s and answered at 14 s: the lease lasts until 35 s, not until 39 s.
         Pass(4);
-        answer.SetResult(new RoomEventRenewReply { RoomExists = true, Lease = room.Lease, Unknown = [2] });
+        answer.SetResult(new RoomEventRenewReply { RoomExists = true, Lease = room.LeaseTimeout, Unknown = [2] });
         await Until(() => lost.End is not null, "the answer");
         Pass(20.999);
         Assert.Null(subscription.End);
@@ -385,7 +496,7 @@ public sealed class RoomEventsTests : IDisposable
     public async Task A_confirmation_that_was_under_way_for_a_whole_lease_is_not_trusted(int lease, double seconds, int requests)
     {
         FakeEventRoom room = _rooms.Room();
-        room.Lease = TimeSpan.FromSeconds(lease);
+        room.LeaseTimeout = TimeSpan.FromSeconds(lease);
         TaskCompletionSource answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
         room.OnSubscribe = async request =>
         {
@@ -406,10 +517,10 @@ public sealed class RoomEventsTests : IDisposable
     }
 
     [Fact]
-    public async Task A_confirmation_that_was_under_way_when_the_room_was_given_up_is_not_trusted()
+    public async Task A_subscription_under_way_while_an_older_one_is_given_up_counts_from_its_own_request()
     {
         FakeEventRoom room = _rooms.Room();
-        RoomEventSubscription subscription = await Subscribe(room);
+        RoomEventSubscription older = await Subscribe(room);
         room.OnRenew = _ => new TaskCompletionSource<RoomEventRenewReply>().Task;
         TaskCompletionSource answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
         room.OnSubscribe = async request =>
@@ -423,11 +534,15 @@ public sealed class RoomEventsTests : IDisposable
         Task<RoomEventSubscription> subscribing = _rooms.Events.SubscribeAsync(room.Address, "i1", "task-1");
         await Until(() => room.Calls.Count == 2, "the request");
         Pass(5);
-        Assert.Equal(RoomEventsEnd.Interrupted, subscription.End);
+        Assert.Equal(RoomEventsEnd.Interrupted, older.End);
         answer.SetResult();
 
-        Assert.Null((await subscribing.WaitAsync(s_limit)).End);
-        Assert.Equal(["+1", "+2", "-2", "+3"], room.Calls);
+        RoomEventSubscription subscription = await subscribing.WaitAsync(s_limit);
+        Assert.Equal(["+1", "+2"], room.Calls);
+        Pass(19.999);
+        Assert.Null(subscription.End);
+        Pass(0.001);
+        Assert.Equal(RoomEventsEnd.Interrupted, subscription.End);
     }
 
     [Fact]
@@ -501,7 +616,14 @@ public sealed class RoomEventsTests : IDisposable
         Assert.Empty(await ReadToEnd(next));
         Assert.All(slow, subscription => Assert.Null(subscription.End));
 
-        // What is read, disposed or ended makes room, each only once.
+        // One that has ended keeps its share while its events can still be read.
+        slow[2].Finish(RoomEventsEnd.Interrupted);
+        slow[3].Finish(RoomEventsEnd.RoomClosed);
+        RoomEventSubscription refused = await Subscribe(room, "small");
+        room.Send(("small", "one-byte", new byte[1]));
+        Assert.Equal(RoomEventsEnd.Overflow, refused.End);
+
+        // What is read or dropped makes room, each only once.
         await foreach (RoomServerEvent _ in slow[0].ReadAllAsync())
         {
             break;
@@ -509,12 +631,13 @@ public sealed class RoomEventsTests : IDisposable
 
         await slow[0].DisposeAsync();
         await slow[1].DisposeAsync();
-        slow[2].Finish(RoomEventsEnd.Interrupted);
         Assert.Equal(["changed"], await ReadToEnd(slow[2]));
         await slow[2].DisposeAsync();
-        RoomEventSubscription[] three = [await Subscribe(room, "again"), await Subscribe(room, "again"), await Subscribe(room, "again")];
+        await slow[3].DisposeAsync();
+        RoomEventSubscription[] four =
+            [await Subscribe(room, "again"), await Subscribe(room, "again"), await Subscribe(room, "again"), await Subscribe(room, "again")];
         room.Send(("again", "changed", payload));
-        Assert.All(three, subscription => Assert.Null(subscription.End));
+        Assert.All(four, subscription => Assert.Null(subscription.End));
         RoomEventSubscription last = await Subscribe(room, "small");
         room.Send(("small", "one-byte", new byte[1]));
         Assert.Equal(RoomEventsEnd.Overflow, last.End);

@@ -74,7 +74,13 @@ internal sealed class FakeEventRoom(RoomAddress address, TimeProvider time) : IR
 
     public RoomAddress Address => address;
 
-    public TimeSpan Lease { get; set; } = TimeSpan.FromSeconds(25);
+    /// <summary>What the app has set as the room type's <see cref="RoomOptions.LeaseTimeout"/>.</summary>
+    public TimeSpan LeaseTimeout { get; set; } = TimeSpan.FromSeconds(25);
+
+    /// <summary>How many of the next requests to remove a subscription are lost on their way.</summary>
+    public int LoseUnsubscribes { get; set; }
+
+    private TimeSpan Lease => RoomEventRegistrations.LeaseFor(LeaseTimeout);
 
     /// <summary>Whether the room exists: a renewal of one that does not says so.</summary>
     public bool Exists { get; set; } = true;
@@ -128,6 +134,15 @@ internal sealed class FakeEventRoom(RoomAddress address, TimeProvider time) : IR
         }
     }
 
+    /// <summary>Looks for processes that are gone, as a real room does every <see cref="RoomOptions.LeaseCheckInterval"/>.</summary>
+    public void CheckLeases()
+    {
+        lock (_turn)
+        {
+            _registrations.DropExpired(Lease);
+        }
+    }
+
     public RoomEventSubscribeReply Register(RoomEventSubscribeRequest request)
     {
         lock (_turn)
@@ -177,6 +192,12 @@ internal sealed class FakeEventRoom(RoomAddress address, TimeProvider time) : IR
     {
         lock (_turn)
         {
+            if (LoseUnsubscribes > 0)
+            {
+                LoseUnsubscribes--;
+                return Task.CompletedTask;
+            }
+
             _calls.Add($"-{request.Number}");
             _registrations.Remove(request.ProcessId, request.Number);
         }

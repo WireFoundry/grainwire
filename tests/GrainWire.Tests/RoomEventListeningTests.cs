@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using GrainWire.Internal;
 using GrainWire.Protocol;
 using GrainWire.Tests.Support;
@@ -387,6 +388,57 @@ public class RoomEventListeningTests(ClusterFixture fixture)
         await Run(room, r => r.Close());
         Assert.Equal((0, 0), (Observed("grainwire.room.listeners"), Observed("grainwire.room.subscriptions")));
     }
+
+    [Fact]
+    public async Task A_room_keeps_to_the_lease_it_tells_a_process()
+    {
+        const string type = "scripted-tiny-lease";
+        RoomTable table = SiloServices.GetRequiredService<RoomTable>();
+        (RoomAddress room, string incarnation) = await Created(type);
+        RoomEventSubscribeRequest request = Request(incarnation, 1);
+        long asked = Stopwatch.GetTimestamp();
+
+        RoomEventSubscribeReply reply = await Events(room).SubscribeEvents(request);
+
+        Assert.Equal((null, TimeSpan.FromMilliseconds(250)), (reply.Refusal, reply.Lease));
+        await Until(() => table.Listeners.Single(entry => entry.RoomType == type).Subscriptions == 0, "the lease to run out");
+        Assert.True(Stopwatch.GetElapsedTime(asked) >= reply.Lease);
+        RoomEventRenewReply renewed = await Events(room).RenewEvents(
+            new RoomEventRenewRequest { Process = request.Process, Incarnation = incarnation, Numbers = [1], UpTo = 1 });
+        Assert.Equal(reply.Lease, renewed.Lease);
+        Assert.Equal([1], renewed.Unknown);
+    }
+
+    [Fact]
+    public async Task A_request_to_subscribe_tells_the_room_what_its_process_has_given_up()
+    {
+        (RoomAddress room, string incarnation) = await Created();
+        RoomEventSubscribeRequest request = Request(incarnation, 1);
+        Assert.Null((await Events(room).SubscribeEvents(request)).Refusal);
+        request.Number = 2;
+        request.Lowest = 2;
+        Assert.Null((await Events(room).SubscribeEvents(request)).Refusal);
+
+        RoomEventRenewReply reply = await Events(room).RenewEvents(
+            new RoomEventRenewRequest { Process = request.Process, Incarnation = incarnation, Numbers = [1, 2], UpTo = 2 });
+
+        Assert.Equal([1], reply.Unknown);
+    }
+
+    private IRoomEventGrain Events(RoomAddress room) => fixture.Cluster.Client.GetGrain<IRoomEventGrain>(room.ToGrainId());
+
+    /// <summary>The request of a process that never renews and is never told anything.</summary>
+    private RoomEventSubscribeRequest Request(string incarnation, long number) => new()
+    {
+        Process = new RoomEventProcess
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            Observer = fixture.Cluster.Client.CreateObjectReference<IRoomEventObserver>(new RecordingListener())
+        },
+        Incarnation = incarnation,
+        Topic = Topic,
+        Number = number,
+    };
 
     [Fact]
     public async Task A_room_takes_64_processes_and_one_that_leaves_makes_room()

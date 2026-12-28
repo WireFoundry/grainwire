@@ -18,6 +18,11 @@ internal sealed class RoomEventRegistrations(RoomAddress room, string incarnatio
     /// <summary>The most subscriptions to one room.</summary>
     internal const int MaxSubscriptions = 4_096;
 
+    // What an app sets as RoomOptions.LeaseTimeout comes unchecked. Outside these bounds a process would renew without a
+    // pause, or wait longer than a timer can.
+    private static readonly TimeSpan s_shortestLease = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan s_longestLease = TimeSpan.FromDays(1);
+
     private readonly Dictionary<string, Listener> _listeners = new(StringComparer.Ordinal);
 
     /// <summary>The incarnation of the room the subscriptions are for.</summary>
@@ -33,12 +38,23 @@ internal sealed class RoomEventRegistrations(RoomAddress room, string incarnatio
     public (int Processes, int Subscriptions) Counted { get; set; }
 
     /// <summary>
-    /// Registers a subscription, and renews the lease of its process. A number that is registered already stays as it is.
+    /// How long a room keeps the subscriptions of a process it does not hear from. The room both keeps to it and tells it to
+    /// the process, so that the two never count with different ones.
+    /// </summary>
+    /// <param name="leaseTimeout">The room type's <see cref="RoomOptions.LeaseTimeout"/>.</param>
+    /// <returns>That, but at least 250 ms and at most a day.</returns>
+    public static TimeSpan LeaseFor(TimeSpan leaseTimeout) =>
+        leaseTimeout < s_shortestLease ? s_shortestLease : leaseTimeout > s_longestLease ? s_longestLease : leaseTimeout;
+
+    /// <summary>
+    /// Registers a subscription, removes what its process has given up below it, and renews the lease of the process. A
+    /// number that is registered already stays as it is.
     /// </summary>
     /// <param name="request">Who subscribes, and to what.</param>
-    /// <returns>False when the room has as many processes or subscriptions as it takes: nothing has changed then.</returns>
+    /// <returns>False when the room has as many processes or subscriptions as it takes: nothing is registered then.</returns>
     public bool TryAdd(RoomEventSubscribeRequest request)
     {
+        RemoveGivenUp(request);
         bool known = _listeners.TryGetValue(request.Process.Id, out Listener? listener);
         if (listener?.Topics.ContainsKey(request.Number) != true)
         {
@@ -102,7 +118,7 @@ internal sealed class RoomEventRegistrations(RoomAddress room, string incarnatio
     /// Forgets the processes that have not been heard from for longer than the lease. They are not told: one that is still
     /// there learns it with its next renewal.
     /// </summary>
-    /// <param name="lease">The lease.</param>
+    /// <param name="lease">The lease, from <see cref="LeaseFor"/>.</param>
     public void DropExpired(TimeSpan lease)
     {
         foreach ((string processId, Listener listener) in _listeners.Where(entry => time.GetElapsedTime(entry.Value.HeardAt) > lease).ToList())
@@ -153,6 +169,17 @@ internal sealed class RoomEventRegistrations(RoomAddress room, string incarnatio
         _listeners.Clear();
         Subscriptions = 0;
         return notices;
+    }
+
+    private void RemoveGivenUp(RoomEventSubscribeRequest request)
+    {
+        if (_listeners.TryGetValue(request.Process.Id, out Listener? listener))
+        {
+            foreach (long number in listener.Topics.Keys.Where(number => number < request.Lowest).ToList())
+            {
+                Remove(request.Process.Id, number);
+            }
+        }
     }
 
     private void Heard(Listener listener, RoomEventProcess process)

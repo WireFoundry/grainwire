@@ -9,7 +9,8 @@ namespace GrainWire;
 /// </summary>
 /// <remarks>
 /// As long as it has not ended, no event is known to be missing. Once one may be, it ends, and <see cref="End"/> says
-/// why. It never goes on with a gap, so there is one way to recover: subscribe again, then read the room.
+/// why. It never goes on with a gap, so there is one way to recover: subscribe again, then read the room. Dispose it also
+/// when it has ended: events that nobody has read yet still count for what may wait in the whole process.
 /// </remarks>
 public sealed class RoomEventSubscription : IAsyncDisposable
 {
@@ -176,7 +177,7 @@ public sealed class RoomEventSubscription : IAsyncDisposable
             else
             {
                 // In the same step as the refusal, so that no reader ever gets a later event with this one missing.
-                EndWith(RoomEventsEnd.Overflow);
+                _end = RoomEventsEnd.Overflow;
                 Overflowed = _waiting.Count + 1;
                 DropWaiting();
             }
@@ -208,7 +209,7 @@ public sealed class RoomEventSubscription : IAsyncDisposable
             first = _end is null;
             if (first)
             {
-                EndWith(end);
+                _end = end;
             }
 
             if (end is RoomEventsEnd.Disposed || (first && end is RoomEventsEnd.Overflow))
@@ -228,17 +229,10 @@ public sealed class RoomEventSubscription : IAsyncDisposable
 
     // These are called with the lock held.
 
-    // What still waits counts for the process no longer, whether or not the app ever reads it: nothing is added to it, and
-    // an app that forgets an ended subscription must not take its share from the others for good.
-    private void EndWith(RoomEventsEnd end)
-    {
-        _end = end;
-        _all.Return(_waitingBytes);
-    }
-
     private void DropWaiting()
     {
         _waiting.Clear();
+        _all.Return(_waitingBytes);
         _waitingBytes = 0;
     }
 
@@ -264,11 +258,7 @@ public sealed class RoomEventSubscription : IAsyncDisposable
                 if (_waiting.TryDequeue(out (RoomServerEvent Event, int Bytes) next))
                 {
                     _waitingBytes -= next.Bytes;
-                    if (_end is null)
-                    {
-                        _all.Return(next.Bytes);
-                    }
-
+                    _all.Return(next.Bytes);
                     return next.Event;
                 }
 
