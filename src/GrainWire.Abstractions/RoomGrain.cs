@@ -76,6 +76,10 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
 
     private static readonly IReadOnlyDictionary<string, string> s_noClaims = new Dictionary<string, string>();
 
+    // The guarded call that the running code belongs to (Scope.Origin). It flows with the code through every await, also
+    // into work that nobody waits for, so SendToServer can tell such work from the call that has the room now.
+    private static readonly AsyncLocal<object?> s_origin = new();
+
     private readonly RoomTypeInfo _info;
     private readonly RoomOptions _options;
     private readonly IRoomSerializer _serializer;
@@ -486,7 +490,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
     /// <para>
     /// The event is a hint: it may be lost, come twice or come out of order, and is never kept. Give the payload a
     /// revision, and keep in <see cref="State"/> what a subscriber has to be able to read again. An event sent in the
-    /// operation that ends the room is dropped: subscribers are told that the room has closed.
+    /// operation that ends the room is dropped: subscribers are told that the room has closed. A command that fails sends
+    /// nothing, also not what <see cref="OnPresenceChanged"/> sent because the command attached its sender.
     /// </para>
     /// <para>
     /// The payload is written at once, also when nobody listens, so one that cannot be written fails here. One operation
@@ -502,9 +507,9 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
     /// <param name="data">The event payload, or <see langword="null"/> for none.</param>
     /// <exception cref="ArgumentException">The topic or the name is not valid.</exception>
     /// <exception cref="InvalidOperationException">
-    /// Called outside a command, hook or <see cref="ExecuteAsync"/>, or by work they left running, once the room is saving
-    /// what they did. Or the operation has reached its limit of events or bytes: this event is not sent, those before it
-    /// still are if the caller catches the exception.
+    /// Called outside a command, hook or <see cref="ExecuteAsync"/>, or by work that one of them left running and that
+    /// goes on after it has ended, also when the room is in a later operation by then. Or the operation has reached its
+    /// limit of events or bytes: this event is not sent, those before it still are if the caller catches the exception.
     /// </exception>
     protected void SendToServer(string topic, string name, object? data = null)
     {
@@ -519,12 +524,12 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
             throw new ArgumentException("The name of an event for the server is 1 to 128 characters of [A-Za-z0-9_.~-].", nameof(name));
         }
 
-        if (_op is { Committing: true })
+        if (scope.Origin is null || !ReferenceEquals(scope.Origin, s_origin.Value))
         {
-            // Work the handler did not wait for. What it changed is not in this save, so its event would tell of
-            // something that is not committed.
+            // Work that a handler or hook did not wait for. The room is saving by now, runs a hook or is in a later
+            // operation, and this event would go out with a commit that is not its own.
             throw new InvalidOperationException(
-                "The operation is being committed already: await what sends to the server before the handler returns.");
+                "The handler or hook that this work belongs to has ended: await what sends to the server before it returns.");
         }
 
         byte[]? payload = _serializer.Serialize(data);
@@ -1078,6 +1083,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
                 // changed presence, and those events must still go out. A failure is not recorded for de-duplication,
                 // so a retry runs the handler again.
                 reply = FailureReply(failure, Wire.Codes.Rejected, request.Name, ProblemKind.Command, player);
+                op.CommandFailed = true;
 
                 // A commit that fails is an error, unless the handler's own failure is what made it fail: an
                 // unreadable payload that the room could not undo is still the client's rejection.
@@ -1571,8 +1577,14 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
         // into the one around it.
         Operation op = _op!;
         Scope outer = op.Current;
-        Scope scope = new() { ServerEventCount = outer.ServerEventCount, ServerEventBytes = outer.ServerEventBytes };
+        Scope scope = new()
+        {
+            Origin = new object(), ServerEventCount = outer.ServerEventCount, ServerEventBytes = outer.ServerEventBytes
+        };
         op.Current = scope;
+
+        // Seen by the body and by what it starts. The caller has its own value back when this method returns.
+        s_origin.Value = scope.Origin;
 
         // RollbackMode.Copy: deep-copy the state up front so a failure can restore it exactly. Costs a copy per
         // call; RollbackMode.None skips it and handles failure below instead.
@@ -1696,7 +1708,6 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
         }
 
         // Apply the outbox's durable changes to the record. Nothing here is visible to clients yet.
-        op.Committing = true;
         Scope scope = op.Current;
         RoomRecord<TState> record = Record;
 
@@ -1900,7 +1911,10 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
         else
         {
             Send(batches);
-            if (!abandoned && scope.ServerEvents is { } events && _eventRegistrations is { } registrations)
+
+            // A command that failed sends nothing to the server, so neither does the presence hook that ran because the
+            // command attached its sender.
+            if (!abandoned && !op.CommandFailed && scope.ServerEvents is { } events && _eventRegistrations is { } registrations)
             {
                 SendToListeners(registrations, events);
             }
@@ -3054,8 +3068,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
         // The state was reloaded mid-operation (RollbackMode.None failure); the operation must not commit.
         public bool Poisoned;
 
-        // The commit has taken over what the app code asked for: an event for server code comes too late now.
-        public bool Committing;
+        // The command was rejected or failed. The operation still commits, for the presence its sender's attach changed.
+        public bool CommandFailed;
 
         // The command that succeeded, for the commit to remember; null when there is none.
         public DedupEntry? Remembered;
@@ -3075,6 +3089,10 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
         public readonly List<(string Name, DateTimeOffset? Due)> DeadlineChanges = [];
         public bool Close;
         public string? CloseMessage;
+
+        // Names the guarded call this scope is for (s_origin); null in the operation's own scope, which no app code runs
+        // in. An object of its own, so that work left running does not keep the scope and its payloads in memory.
+        public object? Origin;
 
         // The events for server code, in the order in which they were sent; null while there is none.
         public List<(string Topic, string Name, byte[]? Data)>? ServerEvents;

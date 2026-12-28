@@ -49,8 +49,8 @@ public class RoomEventSendingTests(ClusterFixture fixture)
         return _gateway.Command(room, "alice", clientId, "run", commandId: commandId);
     }
 
-    private async Task<int> Changes(RoomAddress room) =>
-        FakeGateway.Read<int>((await _gateway.Command(room, "alice", "a1", "changes")).Data);
+    private async Task<int> Changes(RoomAddress room, string clientId = "a1") =>
+        FakeGateway.Read<int>((await _gateway.Command(room, "alice", clientId, "changes")).Data);
 
     private static string? Failure(Action action)
     {
@@ -125,7 +125,11 @@ public class RoomEventSendingTests(ClusterFixture fixture)
     {
         (RoomAddress room, RoomScript script, RecordingListener listener) = await ListenedRoom();
         await _gateway.Detach(room, "a1");
-        script.Presence = (r, player, status) => r.ToServer(Topic, $"{player.Value}-{status}");
+        script.Presence = (r, player, status) =>
+        {
+            r.ToServer(Topic, $"{player.Value}-{status}");
+            return Task.CompletedTask;
+        };
 
         // The command attaches alice's new connection, so the room runs OnPresenceChanged in the same operation.
         await Run(room, r => r.ToServer(Topic, "command"), clientId: "a2");
@@ -189,6 +193,114 @@ public class RoomEventSendingTests(ClusterFixture fixture)
             await write.Begun.Task;
             return Failure(() => r.ToServer(Topic, "too-late"));
         }
+    }
+
+    [Fact]
+    public async Task Work_that_one_operation_left_running_cannot_send_with_the_next_one()
+    {
+        (RoomAddress room, RoomScript script, RecordingListener listener) = await ListenedRoom("pscripted");
+        TaskCompletionSource gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<string?>? late = null;
+        script.Run = async r =>
+        {
+            if (late is null)
+            {
+                r.ToServer(Topic, "first");
+                late = SendAfter(gate.Task, r, "late");
+            }
+            else
+            {
+                // The late work goes on inside this operation, before and after which the operation sends itself.
+                r.ToServer(Topic, "second");
+                gate.SetResult();
+                await late;
+                r.ToServer(Topic, "third");
+            }
+
+            return null;
+        };
+
+        Assert.Null(await Grain(room).Execute(times: 2).WaitAsync(s_limit));
+
+        Assert.Equal(nameof(InvalidOperationException), await late!);
+        Assert.Equal(["first"], listener.Batches[0].Items.Select(item => item.Name));
+        Assert.Equal(["second", "third"], listener.Batches[1].Items.Select(item => item.Name));
+        Assert.Equal(2, listener.Batches.Count);
+    }
+
+    [Fact]
+    public async Task Work_that_a_handler_left_running_cannot_send_with_a_hook_of_the_same_operation()
+    {
+        (RoomAddress room, RoomScript script, RecordingListener listener) = await ListenedRoom();
+        await _gateway.Detach(room, "a1");
+        TaskCompletionSource gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<string?>? late = null;
+        script.Presence = async (r, _, _) =>
+        {
+            gate.SetResult();
+            await late!;
+            r.ToServer(Topic, "hook");
+        };
+
+        RoomReply reply = await Run(room, r =>
+        {
+            r.ToServer(Topic, "command");
+            late = SendAfter(gate.Task, r, "late");
+        }, clientId: "a2").WaitAsync(s_limit);
+
+        Assert.Equal(ReplyStatus.Ok, reply.Status);
+        Assert.Equal(nameof(InvalidOperationException), await late!);
+        Assert.Equal(["command", "hook"], listener.Events);
+    }
+
+    private static async Task<string?> SendAfter(Task gate, ScriptedRoom room, string name)
+    {
+        await gate;
+        return Failure(() => room.ToServer(Topic, name));
+    }
+
+    [Fact]
+    public async Task A_handler_can_send_after_everything_it_awaits()
+    {
+        (RoomAddress room, _, RecordingListener listener) = await ListenedRoom();
+        RoomAddress other = Rooms.New("scripted");
+        await _gateway.Join(other, "alice", "a1");
+        TaskCompletionSource waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource outside = new();
+
+        Task<RoomReply> reply = Run(room, async r =>
+        {
+            await Task.Yield();
+            r.ToServer(Topic, "after-yield");
+            await Task.Delay(1);
+            r.ToServer(Topic, "after-delay");
+
+            // Another room's operation, which sends too, and has nobody who listens.
+            RoomScript.For(other.Id).Run = o =>
+            {
+                o.ToServer(Topic, "other-room");
+                return Task.FromResult<object?>(null);
+            };
+            await Grain(other).Execute(times: 1);
+            r.ToServer(Topic, "after-a-call");
+            await r.Nested(async () =>
+            {
+                await Task.Yield();
+                r.ToServer(Topic, "nested");
+            });
+            await Task.WhenAll(SendAfter(Task.Delay(1), r, "awaited-work"));
+            waiting.SetResult();
+            await outside.Task;
+            r.ToServer(Topic, "after-the-test");
+            return null;
+        });
+        await waiting.Task.WaitAsync(s_limit);
+        outside.SetResult();
+
+        Assert.Equal(ReplyStatus.Ok, (await reply.WaitAsync(s_limit)).Status);
+        Assert.Equal(
+            ["after-yield", "after-delay", "after-a-call", "nested", "awaited-work", "after-the-test"],
+            Assert.Single(listener.Batches).Items.Select(item => item.Name));
     }
 
     [Fact]
@@ -279,6 +391,53 @@ public class RoomEventSendingTests(ClusterFixture fixture)
 
         // The process still listens, and gets nothing of the failed command later either.
         await Run(room, r => r.ToServer(Topic, "after"));
+        Assert.Equal(["after"], listener.Events);
+    }
+
+    [Theory]
+    [InlineData("scripted", "reject")]
+    [InlineData("scripted", "throw")]
+    [InlineData("scripted", "result-cannot-be-written")]
+    [InlineData("pscripted", "reject")]
+    [InlineData("pscripted", "throw")]
+    [InlineData("pscripted", "result-cannot-be-written")]
+    [InlineData("scripted-none", "reject")]
+    [InlineData("pscripted-none", "reject")]
+    public async Task A_command_that_fails_while_it_attaches_its_sender_sends_nothing_of_the_presence_hook_either(string type, string failure)
+    {
+        (RoomAddress room, RoomScript script, RecordingListener listener) = await ListenedRoom(type);
+        await _gateway.Join(room, "bob", "b1");
+        await _gateway.Detach(room, "a1");
+        script.Presence = (r, player, status) =>
+        {
+            r.State.Changes++;
+            r.ToAll("hook", $"{player.Value}-{status}");
+            r.ToServer(Topic, $"{player.Value}-{status}");
+            return Task.CompletedTask;
+        };
+
+        RoomReply reply = await Run(room, r =>
+        {
+            r.ToServer(Topic, "command");
+            switch (failure)
+            {
+                case "reject":
+                    r.Refuse();
+                    break;
+                case "throw":
+                    throw new InvalidOperationException("boom");
+            }
+
+            return Task.FromResult<object?>(new Unwritable());
+        }, clientId: "a2");
+
+        Assert.Equal(failure == "reject" ? ReplyStatus.Rejected : ReplyStatus.Error, reply.Status);
+        Assert.Empty(listener.Batches);
+
+        // Members learn of the presence as before, and what the hook changed is kept.
+        await _gateway.WaitFor("b1", events => events.Any(e => e.Type == "hook" && e.Json == "\"alice-Online\""));
+        Assert.Equal(1, await Changes(room, "a2"));
+        await Run(room, r => r.ToServer(Topic, "after"), clientId: "a2");
         Assert.Equal(["after"], listener.Events);
     }
 
@@ -427,10 +586,17 @@ public class RoomEventSendingTests(ClusterFixture fixture)
         Assert.Equal(["first", "third", "fifth"], Assert.Single(listener.Batches).Items.Select(item => item.Name));
     }
 
-    [Fact]
-    public async Task Nested_work_and_hooks_count_with_the_command_and_a_hook_past_the_limit_fails_alone()
+    // In a stored room with RollbackMode.None there is no copy to go back to, so any failed hook makes the room read its
+    // record again. That takes the command's own change with it, and the command must not look committed.
+    [Theory]
+    [InlineData("scripted", true)]
+    [InlineData("pscripted", true)]
+    [InlineData("scripted-none", true)]
+    [InlineData("pscripted-none", false)]
+    public async Task Nested_work_and_hooks_count_with_the_command_and_a_hook_past_the_limit_fails_alone_if_it_can_be_undone(
+        string type, bool commits)
     {
-        (RoomAddress room, RoomScript script, RecordingListener listener) = await ListenedRoom();
+        (RoomAddress room, RoomScript script, RecordingListener listener) = await ListenedRoom(type);
         await _gateway.Detach(room, "a1");
         string? hook = null;
         script.Presence = (r, _, _) =>
@@ -438,10 +604,12 @@ public class RoomEventSendingTests(ClusterFixture fixture)
             r.ToServer(Topic, "hook-fits");
             hook = Failure(() => r.ToServer(Topic, "hook-too-many"));
             r.ToServer(Topic, "hook-fails");
+            return Task.CompletedTask;
         };
 
         RoomReply reply = await Run(room, async r =>
         {
+            r.State.Changes++;
             SendMany(r, 40);
             await r.Nested(() =>
             {
@@ -451,11 +619,11 @@ public class RoomEventSendingTests(ClusterFixture fixture)
             return null;
         }, clientId: "a2");
 
-        // The hook let the second exception through, so it fails like any hook: what it sent is dropped, and the command
-        // that it ran in commits.
-        Assert.Equal(ReplyStatus.Ok, reply.Status);
+        // The hook let the second exception through, so it fails like any hook, and what it sent is dropped.
         Assert.Equal(nameof(InvalidOperationException), hook);
-        Assert.Equal(Enumerable.Repeat("many", 63), listener.Events);
+        Assert.Equal(commits ? (ReplyStatus.Ok, null) : (ReplyStatus.Error, Wire.Codes.NotCommitted), (reply.Status, reply.Code));
+        Assert.Equal(commits ? Enumerable.Repeat("many", 63) : [], listener.Events);
+        Assert.Equal(commits ? 1 : 0, await Changes(room, "a2"));
     }
 
     [Fact]
@@ -480,6 +648,8 @@ public class RoomEventSendingTests(ClusterFixture fixture)
                     failures.Add(Failure(() => SendMany(r, 1)));
                     break;
             }
+
+            return Task.CompletedTask;
         };
 
         // One operation, in which the hook runs for each of the three.

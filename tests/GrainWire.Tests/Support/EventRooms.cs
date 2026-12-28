@@ -63,7 +63,7 @@ internal sealed class RoomScript
     public Func<ScriptedRoom, Task<object?>> Run { get; set; } = _ => Task.FromResult<object?>(null);
 
     /// <summary><c>OnPresenceChanged</c>.</summary>
-    public Action<ScriptedRoom, PlayerId, PresenceStatus> Presence { get; set; } = (_, _, _) => { };
+    public Func<ScriptedRoom, PlayerId, PresenceStatus, Task> Presence { get; set; } = (_, _, _) => Task.CompletedTask;
 
     /// <summary><c>OnPlayerLeft</c>.</summary>
     public Action<ScriptedRoom> Left { get; set; } = _ => { };
@@ -130,11 +130,7 @@ public abstract class ScriptedRoom : RoomGrain<AnnouncerState>, IScriptedRoom
 
     protected override object? GetSnapshot(PlayerId viewer) => new { State.Changes };
 
-    protected override Task OnPresenceChanged(PlayerId player, PresenceStatus status)
-    {
-        Script.Presence(this, player, status);
-        return Task.CompletedTask;
-    }
+    protected override Task OnPresenceChanged(PlayerId player, PresenceStatus status) => Script.Presence(this, player, status);
 
     protected override Task OnPlayerLeft(PlayerId player, LeaveReason reason)
     {

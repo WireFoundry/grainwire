@@ -66,7 +66,8 @@ change.
 
 | | |
 |---|---|
-| Only what was committed | An event leaves the room after its operation has committed, never before. A rejection, an exception, a payload that cannot be written or a failed save sends nothing, and neither does a retry that is answered from the record. Work that a handler left running cannot send any more once the save has begun, since what it changes is not in that save: `SendToServer` throws `InvalidOperationException`. |
+| Only what was committed | An event leaves the room after its operation has committed, never before. A rejection, an exception, a payload that cannot be written or a failed save sends nothing, and neither does a retry that is answered from the record. Work that a handler or hook left running cannot send any more once that handler or hook has ended, also not with a later operation: `SendToServer` throws `InvalidOperationException`, since the event would go out with a commit that is not its own. |
+| Nothing from a command that failed | Neither from its handler nor from `OnPresenceChanged`, when that ran because the command attached its sender. The presence change itself is committed and members get it, and so is what the hook changed in the state. An app that sends its server code presence has to read the room now and then, as after any loss without a sign. |
 | Loss | Possible. The call to a listening process is one-way, as it is to a gateway, and a silo can stop between the save and the call. A storage provider can also save the record and then report a failure: the room sends nothing then, and a retry of the command is answered from the record. |
 | Duplicates | Possible. |
 | Order | Events of one operation stay in the order in which the room sent them. Events of two operations can change places. |
@@ -183,7 +184,7 @@ set.
 
 | Limit | Value | What happens at the limit |
 |---|---|---|
-| Events for the server in one operation, hooks and nested operations included | 64 | `SendToServer` throws `InvalidOperationException`, and that event is not sent. If the handler lets it through, the command fails and sends nothing. A hook that lets it through fails as a hook does: what it sent is dropped, and does not count any more |
+| Events for the server in one operation, hooks and nested operations included | 64 | `SendToServer` throws `InvalidOperationException`, and that event is not sent. If the handler lets it through, the command fails and sends nothing. A hook that lets it through fails as a hook does: what it sent is dropped, does not count any more, and the operation it ran in commits. The exception is a stored room with `RollbackMode.None`: a failed hook of any kind makes it read its record again, so the whole operation is `not-committed` and sends nothing |
 | Their payloads together | 256 KiB | The same |
 | Processes that listen to one room | 64 | `too-many-subscriptions` |
 | Subscriptions to one room | 4,096 | `too-many-subscriptions` |
@@ -202,7 +203,8 @@ subscriptions' queues and returns, and never waits for a reader.
 listening processes a silo's rooms have, the subscriptions a process has, how they ended, by reason, and the events that were
 dropped.
 
-A room that does not use this pays for a few references that stay null. A room that sends to the server while nobody
+A room that does not use this pays for a few references that stay null, and for the marker that tells a handler's or
+hook's own work from work left running: about 100 bytes for each call of a handler or hook. A room that sends to the server while nobody
 listens writes the payload all the same, so that a payload that cannot be written fails the first time and not only once
 somebody listens.
 
