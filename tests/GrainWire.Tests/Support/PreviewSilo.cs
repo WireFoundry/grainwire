@@ -69,12 +69,11 @@ public sealed class PreviewSilo : IAsyncDisposable
 
     /// <summary>Sends a room the command "add" with this version's <c>IRoomCommands</c>.</summary>
     /// <returns>The status of the result.</returns>
-    public async Task<string> Add(RoomAddress room, int by)
-    {
-        using HttpClient http = new();
-        using HttpResponseMessage response = await http.PostAsync(new Uri($"http://127.0.0.1:{_httpPort}/add/{room.Id}/{by}"), content: null);
-        return await response.EnsureSuccessStatusCode().Content.ReadAsStringAsync();
-    }
+    public Task<string> Add(RoomAddress room, int by) => Post($"add/{room.Id}/{by}");
+
+    /// <summary>Calls the room's own grain method that throws, from this version.</summary>
+    /// <returns>The type and the message of the exception that the caller got.</returns>
+    public Task<string> Fail(RoomAddress room, string how) => Post($"fail/{room.Id}/{how}");
 
     /// <summary>Stops the silo as a deployment does.</summary>
     public async Task StopAsync()
@@ -92,6 +91,13 @@ public sealed class PreviewSilo : IAsyncDisposable
         }
 
         _process.Dispose();
+    }
+
+    private async Task<string> Post(string path)
+    {
+        using HttpClient http = new();
+        using HttpResponseMessage response = await http.PostAsync(new Uri($"http://127.0.0.1:{_httpPort}/{path}"), content: null);
+        return await response.EnsureSuccessStatusCode().Content.ReadAsStringAsync();
     }
 
     private static string Text(int port) => port.ToString(CultureInfo.InvariantCulture);

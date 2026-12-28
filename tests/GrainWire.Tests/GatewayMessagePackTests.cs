@@ -350,6 +350,10 @@ public sealed class GatewayMessagePackTests(GatewayClusterFixture cluster, Messa
         Assert.Equal(1, Assert.Single(page.GetProperty("events").EnumerateArray()).Num("h"));
         Assert.False(page.TryGetProperty("next", out _));
 
+        // The gateway counts that page, more than half of what may wait here, until its write has ended, which can be after
+        // the client has read it. A reply that comes after it says that it has.
+        Assert.Equal("ok", (await messagePack.Command(room, "members")).Status());
+
         // A page with both is cut as well, and says where to go on.
         page = await messagePack.Request(room, "sys/history");
         Assert.Equal((2L, 2L), (Assert.Single(page.GetProperty("events").EnumerateArray()).Num("h"), page.Num("next")));

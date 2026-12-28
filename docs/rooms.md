@@ -498,6 +498,17 @@ public Task StartTournamentRound() => ExecuteAsync(() =>
 });
 ```
 
+What the work throws, `ExecuteAsync` throws, and the caller of your method gets it, also in another process: a
+`RoomRejectedException` with its message and `Code` when the work called `Reject`, a `RoomNotCommittedException` when the change
+could not be saved. In both cases nothing is sent, and the state is undone as the room's `RollbackMode` says. An exception type
+of your own needs Orleans' `[GenerateSerializer]` to get to another process.
+
+When the caller is a room's command handler, catch what it expects. A rejection it lets through rejects its own command, and
+its client is told the other room's reason. That rejection says nothing about the state of the calling room, so
+`RollbackMode.None` does not trust it: a room with storage goes back to its last save, and an in-memory room, which cannot,
+logs a warning. The same holds for a rejection that a helper makes after a `ConfigureAwait(false)`, where it no longer runs as
+the room's code. Make a new rejection each time: one that is kept and thrown again belongs to the room that first made it.
+
 Do not mark a room grain `[Reentrant]`, and do not add `[AlwaysInterleave]` or `[ReadOnly]`
 methods to it. GrainWire refuses to start a silo that has one, because two operations could then
 run at once.

@@ -114,12 +114,17 @@ public sealed class CommandContext
 
     /// <summary>
     /// Whether a failure is one that <see cref="RollbackMode.None"/> trusts to have changed nothing: a rejection, or
-    /// an unknown command, but not the rejection of a payload that could not be read.
+    /// an unknown command, but not the rejection of a payload that could not be read, and not one that the room's own code did
+    /// not make, such as one of another room whose grain method it called: that one says nothing about this room's state.
     /// </summary>
     /// <param name="failure">What was thrown.</param>
     /// <returns>True when the state is trusted to be what it was.</returns>
-    internal static bool ChangesNothing(Exception? failure) =>
-        failure is RoomUnknownCommandException or RoomRejectedException { MayHaveChangedState: false };
+    internal static bool ChangesNothing(Exception? failure) => failure switch
+    {
+        RoomUnknownCommandException unknown => unknown.MadeHere,
+        RoomRejectedException { MayHaveChangedState: false } rejected => rejected.MadeHere,
+        _ => false,
+    };
 
     /// <summary>
     /// Sends an event to every member (optionally all but one) once the command has committed, like a handler's
