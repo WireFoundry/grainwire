@@ -104,7 +104,7 @@ Not promised:
 So the app subscribes, then reads the room, then follows the events; it begins again when the subscription ends as `Overflow`
 or `Interrupted`, and reads again after a quiet time. Subscribing or reading can fail while a silo stops, and is then tried
 again: [Rooms](rooms.md#events-for-server-code) has the whole loop. These promises need every silo to be on a version that has
-these events ([Upgrading](hosting.md#upgrading-from-010-preview1)). An app that needs every event keeps them in the room's state.
+these events ([Upgrading](hosting.md#events-for-server-code-from-010-preview1)). An app that needs every event keeps them in the room's state.
 
 ## What can still be lost
 

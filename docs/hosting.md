@@ -161,13 +161,19 @@ An endpoint that streams [events for server code](rooms.md#events-for-server-cod
 `IHostApplicationLifetime.ApplicationStopping`. ASP.NET Core waits for its open requests before Orleans stops, and only then do
 the subscriptions end, so an endless response would hold up the stop until the host's `ShutdownTimeout`.
 
-## Upgrading from 0.1.0-preview.1
+## Upgrading from an earlier version
 
-Silos and gateways of 0.1.0-preview.1 and of a later version can run in one cluster while you replace them one by one: members,
-commands and saved rooms work in both directions.
+Silos and gateways of 0.1.0-preview.1 or 0.1.0-preview.2 can run in one cluster with those of 0.1.0-preview.3 while you replace
+them one by one: members, commands and saved rooms work in both directions. `GrainWire.Client` and `@grainwire/client` can be
+updated before the servers or after them.
 
-[Events for server code](rooms.md#events-for-server-code) are the exception, since the older version does not know them. **Upgrade
-every silo before the first process that subscribes.** Until then:
+Two things need care while older silos are in the cluster: events for server code when you come from 0.1.0-preview.1, and
+the exceptions of a room's own grain methods when you come from either.
+
+### Events for server code, from 0.1.0-preview.1
+
+0.1.0-preview.1 does not know [events for server code](rooms.md#events-for-server-code). They work between 0.1.0-preview.2 and
+later versions. **Upgrade every silo of 0.1.0-preview.1 before the first process that subscribes.** Until then:
 
 - `SubscribeAsync` throws an exception from Orleans for a room that is active on an older silo. It does so for a room on a new silo
   too when the call goes through an older one, as an Orleans client's calls do for a part of the rooms.
@@ -180,11 +186,12 @@ every silo before the first process that subscribes.** Until then:
 ### Exceptions of a room's own grain methods
 
 From 0.1.0-preview.3 on, the caller of a [grain method of your own](rooms.md#calling-the-room-from-elsewhere) gets the exception
-the room threw, also in another process. While silos of an older version are in the cluster:
+the room threw, also in another process. While silos of 0.1.0-preview.2 or earlier are in the cluster:
 
 - A caller on an older silo gets a rejection or an unknown command of a room on a new one as Orleans'
   `UnavailableExceptionFallbackException`, with the message. An older room with `RollbackMode.None` would otherwise trust that
-  the rejection of another room has changed nothing in its own state. The other exceptions arrive as what they are.
+  the rejection of another room has changed nothing in its own state. The other exceptions arrive as what they are, except
+  that the `Code` of a `RoomEventsRefusedException` your method lets through is null on a silo of 0.1.0-preview.2.
 - A room on an older silo still sends `CodecNotFoundException`, and so does an older silo that passes the exception on.
 
 ## Saving rooms

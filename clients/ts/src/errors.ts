@@ -31,7 +31,8 @@ export class RoomError extends Error {
 export class OutcomeUnknownError extends Error {
   constructor(
     readonly commandId: string,
-    options?: ErrorOptions,
+    // Not ErrorOptions: an app that compiles with a "lib" before ES2022 does not have that type.
+    options?: { cause?: unknown },
   ) {
     super(options?.cause === undefined ? "No reply arrived; the outcome of the request is unknown." : "Only some copies of the request were refused; its outcome is unknown.", options);
     this.name = "OutcomeUnknownError";
