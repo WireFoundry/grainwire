@@ -117,9 +117,12 @@ public class GatewayWideLimitsTests
     [Fact]
     public async Task Over_the_gateways_total_the_connection_that_holds_the_most_is_disconnected_and_the_readers_get_everything()
     {
-        // Two clients stop reading. Each may hold 1 MiB, the default, but the gateway only 1 MiB for all: the two
-        // reach the total together while each holds about half its own limit, so it is the total that ends one.
-        const int BurstEvents = 100;   // about 200 KB a burst
+        // Two clients stop reading. Each may hold 1 MiB, the default, but the gateway only 1 MiB for all. How much the
+        // network takes for each before anything waits can differ by more than that from run to run. So each is in a room
+        // of its own: the first is sent events until a quarter of the total waits for it, and only then the second,
+        // which reaches the total before its own limit whatever the network takes.
+        const int BurstEvents = 50;    // about 100 KB a burst
+        const int Waiting = 125;       // about 250 KB
         TestClusterInfo info = new();
         LogCapture log = new("MqttWire");
         await using TestNode node = await TestNode.StartSiloWithGateway(
@@ -127,43 +130,60 @@ public class GatewayWideLimitsTests
             primary: true,
             options =>
             {
+                options.CommandBurst = 1_000;   // more than the bursts below
                 options.MaxOutgoingQueue = 1_000_000;
                 options.MaxTotalOutgoingBytes = options.MaxOutgoingBytes;
             },
             log.AddTo);
         using MetricRecorder mqttWire = new(node.App.Services, "MqttWire.Server");
-        string room = $"counter/{Guid.NewGuid():N}";
+        string firstRoom = $"counter/{Guid.NewGuid():N}";
+        string secondRoom = $"counter/{Guid.NewGuid():N}";
 
         // The readers count what they are sent as it arrives and drop the noise, so that the test that makes the load
         // neither scans their inboxes over and over nor keeps every padded event.
-        ReaderTally aliceTally = new(room);
-        ReaderTally bobTally = new(room);
+        ReaderTally aliceTally = new(firstRoom);
+        ReaderTally bobTally = new(secondRoom);
         await using TestClient alice = await TestClient.ConnectAsync(node.MqttUrl, "alice");
         alice.Consume = aliceTally.Consume;
         await using TestClient bob = await TestClient.ConnectAsync(node.MqttUrl, "bob");
         bob.Consume = bobTally.Consume;
-        await alice.Join(room);
-        await bob.Join(room, create: false);
+        await alice.Join(firstRoom);
+        await bob.Join(secondRoom);
 
         using ManualResetEventSlim readAgain = new(false);
-        await using MqttWireClient slow1 = await JoinWithoutReading(node, room, "slow1", readAgain);
-        await using MqttWireClient slow2 = await JoinWithoutReading(node, room, "slow2", readAgain);
+        string slow2Id = TestClient.NewClientId();
+        await using MqttWireClient slow1 = await JoinWithoutReading(node, firstRoom, "slow1", TestClient.NewClientId(), readAgain);
+        await using MqttWireClient slow2 = await JoinWithoutReading(node, secondRoom, "slow2", slow2Id, readAgain);
         try
         {
-            bool disconnected = false;
-            for (int round = 1; round <= 200 && !disconnected; round++)
+            // A burst is its events, for alice and for slow1, and the reply. Alice has hers before the next burst, so
+            // what the server has not sent by then waits for slow1; and what still does after a while waits for good.
+            double before = Sent(mqttWire);
+            int round = 0;
+            double WaitingForSlow1() => (round * ((2 * BurstEvents) + 1)) - (Sent(mqttWire) - before);
+            bool full = false;
+            while (!full && round < 400)
             {
-                JsonElement reply = await alice.Command(room, "burst", new { amount = BurstEvents, pad = 2000 });
-                Assert.Equal("ok", reply.Status());
-
-                int expected = round * BurstEvents;
-                await WaitUntil(() => aliceTally.Noise >= expected, $"alice was sent {expected} noise events");
-                await WaitUntil(() => bobTally.Noise >= expected, $"bob was sent {expected} noise events");
-                disconnected = aliceTally.SlowReconnecting;
+                round++;
+                await Burst(alice, firstRoom, aliceTally, round);
+                if (WaitingForSlow1() >= Waiting)
+                {
+                    await Task.Delay(300);
+                    full = WaitingForSlow1() >= Waiting;
+                }
             }
 
-            Assert.True(disconnected, "neither client that stopped reading was disconnected");
-            Assert.NotEmpty(log.Messages(ServerOutgoingLimitPassed));
+            Assert.True(full, "too little waited for the first client that stopped reading");
+            Assert.Empty(log.Messages(ServerOutgoingLimitPassed));
+
+            for (round = 1; round <= 400 && !bobTally.SlowReconnecting; round++)
+            {
+                await Burst(bob, secondRoom, bobTally, round);
+            }
+
+            Assert.True(bobTally.SlowReconnecting, "the client that held the most was not disconnected");
+            Assert.False(aliceTally.SlowReconnecting, "the client that held less was disconnected");
+            Assert.Contains(slow2Id, Assert.Single(log.Messages(ServerOutgoingLimitPassed)));
 
             // In MqttWire's meter the end of a client that could not keep up has this reason, for the gateway's
             // total as for a connection's own limits; nothing else ended a connection here.
@@ -181,6 +201,21 @@ public class GatewayWideLimitsTests
         {
             readAgain.Set();
         }
+
+        static async Task Burst(TestClient reader, string room, ReaderTally tally, int round)
+        {
+            JsonElement reply = await reader.Command(room, "burst", new { amount = BurstEvents, pad = 2000 });
+            Assert.Equal("ok", reply.Status());
+            int expected = round * BurstEvents;
+            await WaitUntil(() => tally.Noise >= expected, $"the reader of {room} was sent {expected} noise events");
+        }
+    }
+
+    /// <summary>How many messages the server has handed to its connections' links so far.</summary>
+    private static double Sent(MetricRecorder mqttWire)
+    {
+        mqttWire.Observe();
+        return mqttWire.Sum("mqttwire.server.messages", ("network.io.direction", "transmit"));
     }
 
     private static async Task WaitUntil(Func<bool> condition, string what)
@@ -283,9 +318,8 @@ public class GatewayWideLimitsTests
     /// A client that joins the room and then stops reading: its message handler does not return once the room's
     /// events come, and MqttWire's client reads nothing more from its socket until it does.
     /// </summary>
-    private static async Task<MqttWireClient> JoinWithoutReading(TestNode node, string room, string player, ManualResetEventSlim readAgain)
+    private static async Task<MqttWireClient> JoinWithoutReading(TestNode node, string room, string player, string clientId, ManualResetEventSlim readAgain)
     {
-        string clientId = TestClient.NewClientId();
         TaskCompletionSource joined = new(TaskCreationOptions.RunContinuationsAsynchronously);
         MqttWireClient client = new(new MqttWireClientOptions
         {

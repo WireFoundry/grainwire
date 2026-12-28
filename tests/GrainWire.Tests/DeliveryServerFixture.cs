@@ -6,13 +6,15 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace GrainWire.Tests;
 
 /// <summary>
 /// Runs the delivery sample's server in this process, on fresh ports, in Development (where the tills' endpoints are
-/// mapped) and without the simulated city, so that every step in a test is the test's own. The times are short: the
-/// shop has two seconds to answer, a courier one, and a phone may be gone for one.
+/// mapped) and without the simulated city, so that every step in a test is the test's own. A phone may be gone for a
+/// second only. What a test has to do in time (<see cref="GiveTime"/>) has more time than any test takes, so that a pause
+/// of the test process changes nothing; a test about a time that runs out shortens it in <see cref="Options"/>.
 /// </summary>
 public class DeliveryServerFixture : IAsyncLifetime
 {
@@ -27,6 +29,21 @@ public class DeliveryServerFixture : IAsyncLifetime
 
     /// <summary>Sends commands to the server's rooms as its own code does.</summary>
     public IRoomCommands Rooms => _rooms!;
+
+    /// <summary>
+    /// The settings the server's rooms read each time they set a deadline. A test may change them, and calls
+    /// <see cref="GiveTime"/> once it is done.
+    /// </summary>
+    public DeliveryOptions Options => _app!.Services.GetRequiredService<IOptions<DeliveryOptions>>().Value;
+
+    /// <summary>Gives a shop, a courier and an order without a courier as much time as they have by default.</summary>
+    public void GiveTime()
+    {
+        DeliveryOptions defaults = new();
+        Options.ShopSeconds = defaults.ShopSeconds;
+        Options.OfferSeconds = defaults.OfferSeconds;
+        Options.NoCourierSeconds = defaults.NoCourierSeconds;
+    }
 
     /// <summary>Loses the server's next command with this name on its way to the room, once.</summary>
     public void LoseNext(string command) => _rooms!.LoseNext(command);
@@ -49,10 +66,7 @@ public class DeliveryServerFixture : IAsyncLifetime
                 ["Orleans:SiloPort"] = Ports.Next().ToString(),
                 ["Orleans:GatewayPort"] = Ports.Next().ToString(),
                 ["Delivery:Simulate"] = "false",
-                ["Delivery:ShopSeconds"] = "2",
-                ["Delivery:OfferSeconds"] = "1",
                 ["Delivery:RetrySeconds"] = "0.2",
-                ["Delivery:NoCourierSeconds"] = "6",
                 ["Delivery:GraceSeconds"] = "1",
 
                 // A kitchen that promises one minute has a second, and two more when it is late.

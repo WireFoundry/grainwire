@@ -1146,23 +1146,26 @@ public sealed class ClientProtocolTests : IAsyncLifetime
         Published leave = await _gateway.Next("sys/leave");
         Assert.Equal($$$"""{"cmd":"{{{leave.CommandId}}}"}""", leave.Body.GetRawText());
 
-        // Accepted by the server and the snapshot arrives, but the reply is lost.
+        // Accepted by the server, but the snapshot never comes. This is before the join that gets one: a snapshot names no
+        // join, so one that comes late would be taken for this join's.
         Task<Room<Counter>> second = client.JoinAsync<Counter>("counter", "r1");
         Published secondJoin = await _gateway.Next("sys/join");
         Assert.NotEqual(join.CommandId, secondJoin.CommandId);
-        await _gateway.Snapshot(client.ClientId, at: 0, value: 0);
+        await _gateway.Reply(client.ClientId, secondJoin.CommandId, code: "joined");
         await Assert.ThrowsAsync<OutcomeUnknownException>(() => second.WaitAsync(s_patience));
         await _gateway.Next("sys/leave");
 
-        // Accepted by the server, but the snapshot never comes.
+        // Accepted by the server and the snapshot arrives, but the reply is lost.
         Task<Room<Counter>> third = client.JoinAsync<Counter>("counter", "r1");
-        Published thirdJoin = await _gateway.Next("sys/join");
-        await _gateway.Reply(client.ClientId, thirdJoin.CommandId, code: "joined");
+        await _gateway.Next("sys/join");
+        await _gateway.Snapshot(client.ClientId, at: 0, value: 0);
         await Assert.ThrowsAsync<OutcomeUnknownException>(() => third.WaitAsync(s_patience));
         await _gateway.Next("sys/leave");
 
-        // The client stays connected and holds no room: the next join starts from nothing.
+        // The client stays connected and holds no room: the next join starts from nothing. That one is to succeed, so it
+        // gets the time the joins above must not have: a pause of the test process would make its outcome unknown too.
         Assert.Equal(ConnectionState.Connected, client.State);
+        client.Options.RequestTimeout = s_patience;
         Room<Counter> room = await Join(client, at: 3, value: 3);
         Assert.Equal(3, room.View!.Value);
     }

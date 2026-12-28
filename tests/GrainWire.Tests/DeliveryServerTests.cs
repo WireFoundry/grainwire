@@ -32,6 +32,8 @@ public sealed class DeliveryServerTests(DeliveryServerFixture server) : IAsyncLi
 
     public async Task DisposeAsync()
     {
+        server.GiveTime();
+
         // An order that is still open would ask the couriers of the next test.
         foreach (string order in _orders)
         {
@@ -191,6 +193,7 @@ public sealed class DeliveryServerTests(DeliveryServerFixture server) : IAsyncLi
     [Fact]
     public async Task An_order_the_shop_does_not_answer_is_cancelled_by_its_room()
     {
+        server.Options.ShopSeconds = 2;
         Order ada = await PlaceAsync();
         ConcurrentQueue<OrderStep> steps = [];
         ada.OnStep(steps.Enqueue);
@@ -320,8 +323,12 @@ public sealed class DeliveryServerTests(DeliveryServerFixture server) : IAsyncLi
         await AcceptAsync(ada);
         Order offered = await near.OpenAsync(ada);
         Assert.Empty(middle.Offers);
+
+        // The next one opens the order and does not answer. The one after that has time to.
+        server.Options.OfferSeconds = 3;
         await offered.Pass().WaitAsync(Wait);
         await middle.OpenAsync(ada);
+        server.GiveTime();
         await far.TakeAsync(ada);
         Assert.Equal(far.Name, (await ViewAsync(ada)).Courier);
         Assert.Equal("join-rejected", await CodeAsync(() => Order.JoinAsync(near.Client, ada.Room.View!.Id)));
@@ -405,6 +412,7 @@ public sealed class DeliveryServerTests(DeliveryServerFixture server) : IAsyncLi
         job = await Order.JoinAsync(ben.Client, ada.Room.View!.Id).WaitAsync(Wait);
         Assert.Equal("wrong-status", await RejectedAsync(() => job.AtDoor()));
 
+        server.Options.NoCourierSeconds = 1;
         await ben.Client.DisposeAsync();
         await Polling.Until(() => steps.Any(step => step.Kind == OrderSteps.Cancelled), "the order to end");
         Assert.Equal("The courier did not come back.", steps.Last().Text);
