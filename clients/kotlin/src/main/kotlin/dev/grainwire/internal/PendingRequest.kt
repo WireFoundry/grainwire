@@ -41,11 +41,17 @@ internal class PendingRequest(
     /** The last refusal of a copy of a command, while another copy may have run. */
     var refusal: ReplyMessage? = null
 
+    /** When a command is given up before its time is up, because only copies of earlier connections have no reply yet. */
+    var giveUpAt: Long? = null
+
+    /** When the request is given up if no reply comes before. */
+    val endsAt: Long get() = minOf(giveUpAt ?: deadline, deadline)
+
     /**
      * True for a command that is not sent again for now: one copy was refused, and the reply to another, which may still run,
      * is on its way. One more copy would only put off the moment at which all of them are answered.
      */
-    val isHeld: Boolean get() = refusal != null && awaited > 0
+    val isHeld: Boolean get() = refusal != null && (awaited > 0 || giveUpAt != null)
 
     /**
      * The connection the request was last sent on. Null when it was not sent, or when the gateway said that it did nothing
@@ -77,3 +83,9 @@ internal const val MAX_PENDING = 1000
  * that the app cannot take all of them.
  */
 internal const val MAX_UNSENT = 1000
+
+/**
+ * How long a command of which one copy was refused waits for the reply to a copy that was sent on an earlier connection, in
+ * milliseconds. A gateway passes such a reply on to the connection after it, but only when it still can.
+ */
+internal const val LATE_REPLY_WAIT = 3_000L

@@ -183,8 +183,9 @@ public sealed class ClientRefusalTests : IAsyncLifetime
     }
 
     [Theory]
-    [MemberData(nameof(Refusals))]
-    public async Task C44_A_command_has_an_unknown_outcome_at_once_when_no_other_copy_can_be_answered_any_more(string code)
+    [InlineData("not-member")]
+    [InlineData("nope")]
+    public async Task C44_A_command_has_an_unknown_outcome_soon_when_only_a_copy_of_the_connection_before_has_no_reply(string code)
     {
         (GrainWireClient client, Room<Counter> room) = await Join();
         Task<int> adding = room.RequestAsync<int>("add");
@@ -192,7 +193,62 @@ public sealed class ClientRefusalTests : IAsyncLifetime
         await Reconnect(client);
         Published second = await _gateway.Next("cmd/add");
         await Refuse(client, second, code);
+
+        // The gateway can pass on a reply to the first copy.
+        await Task.Delay(5 * s_soon);
+        Assert.False(adding.IsCompleted);
         Assert.Equal(code, await UnknownAfter(adding, second));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task C44_A_reply_that_the_gateway_passes_on_from_the_connection_before_is_not_taken_for_the_last_one(bool runs)
+    {
+        (GrainWireClient client, Room<Counter> room) = await Join();
+        Task<int> adding = room.RequestAsync<int>("add");
+        Published first = await _gateway.Next("cmd/add");
+        await Reconnect(client);
+        Published second = await _gateway.Next("cmd/add");
+        await Refuse(client, first, "not-committed");
+        await Task.Delay(5 * s_soon);
+        Assert.False(adding.IsCompleted);
+        if (runs)
+        {
+            await _gateway.Reply(client.ClientId, second.CommandId, d: "5");
+            Assert.Equal(5, await adding.WaitAsync(s_patience));
+        }
+        else
+        {
+            await Refuse(client, second, "nope");
+            Assert.Equal("nope", await RefusedWith(adding));
+        }
+    }
+
+    [Fact]
+    public async Task C44_A_reply_passed_on_before_the_command_is_sent_again_does_not_count_for_the_copies_after_it()
+    {
+        (GrainWireClient client, Room<Counter> room) = await Join(retryInterval: s_soon);
+        Task<int> adding = room.RequestAsync<int>("add");
+        Published first = await _gateway.Next("cmd/add");
+        await _gateway.Disconnect(client.ClientId);
+        Published rejoin = await _gateway.Next("sys/join");
+        int copies = Copies(first);
+        for (int copy = 0; copy < 5; copy++)
+        {
+            await Refuse(client, first, "unavailable");
+        }
+
+        await _gateway.Snapshot(client.ClientId, at: 0, value: 0);
+        await _gateway.Reply(client.ClientId, rejoin.CommandId, code: "joined");
+        await Until(() => Copies(first) >= copies + 2, "two copies on the new connection");
+        await Refuse(client, first, "not-committed");
+
+        // One of the copies on this connection has no reply yet.
+        await Task.Delay(TimeSpan.FromSeconds(4));
+        Assert.False(adding.IsCompleted);
+        await _gateway.Reply(client.ClientId, first.CommandId, d: "5");
+        Assert.Equal(5, await adding.WaitAsync(s_patience));
     }
 
     [Fact]
@@ -317,7 +373,12 @@ public sealed class ClientRefusalTests : IAsyncLifetime
         Published second = await _gateway.Next("cmd/add");
         Assert.Equal("i1", second.Body.GetProperty("ri").GetString());
         await Refuse(client, second, "stale-room");
-        Assert.Equal("stale-room", mayHaveRun ? await UnknownAfter(adding, second) : await RefusedWith(adding));
+        Task<int> stale = adding;
+        if (!mayHaveRun)
+        {
+            Assert.Equal("stale-room", await RefusedWith(stale));
+        }
+
         Assert.False(room.IsClosed);
 
         if (snapshotIsLost)
@@ -352,6 +413,10 @@ public sealed class ClientRefusalTests : IAsyncLifetime
         await Refuse(client, await _gateway.Next("cmd/add"), "stale-room");
         Assert.Equal("stale-room", await RefusedWith(adding));
         Assert.Equal(RoomClosedReason.Lost, room.ClosedReason);
+        if (mayHaveRun)
+        {
+            Assert.Equal("stale-room", await UnknownAfter(stale, second));
+        }
 
         Task SendNewSnapshot() => _gateway.Snapshot(client.ClientId, at: 0, value: 100, ri: "i2");
     }

@@ -56,9 +56,15 @@ final class _Pending {
   /// The last refusal of a copy of a command, while another copy may have run.
   ReplyMessage? refusal;
 
+  /// When a command is given up before its time is up, because only copies of earlier connections have no reply yet.
+  int? giveUpAt;
+
+  /// When the request is given up if no reply comes before.
+  int get endsAt => min(giveUpAt ?? deadline, deadline);
+
   /// True for a command that is not sent again for now: one copy was refused, and the reply to another, which may still
   /// run, is on its way. One more copy would only put off the moment at which all of them are answered.
-  bool get isHeld => refusal != null && awaited > 0;
+  bool get isHeld => refusal != null && (awaited > 0 || giveUpAt != null);
 
   /// True once the request was handed to a connection: the server may have it, whatever happened to that connection.
   bool mayHaveArrived = false;
@@ -80,6 +86,10 @@ const _maxPendingCommands = 1000;
 /// The most messages of the app that wait for a slow connection. The client's own, a join say, have as many places again,
 /// so that the app cannot take all of them.
 const _maxUnsent = 1000;
+
+/// How long a command of which one copy was refused waits for the reply to a copy that was sent on an earlier connection,
+/// in milliseconds. A gateway passes such a reply on to the connection after it, but only when it still can.
+const _lateReplyWait = 3000;
 
 /// A timer this late (in milliseconds) means that the app was suspended or the device slept.
 const _suspended = 5000;
@@ -515,9 +525,11 @@ final class GrainWireClient {
 
     // The back-off is not started again here: this connection has not shown yet that it lasts.
     _connectedAt = _clock();
-    // A reply goes to the connection its request came on, so none comes any more for what was sent before.
+    // Replies to what was sent before are lost with the last connection, but for those the gateway can still pass on.
     for (final pending in _pending.values) {
-      pending.awaited = 0;
+      pending
+        ..awaited = 0
+        ..giveUpAt = null;
     }
 
     // From the first connection that offers it, the channel is one of the rooms the client follows.
@@ -695,7 +707,7 @@ final class GrainWireClient {
   /// Ends the requests whose time is up.
   void _expire(int now) {
     for (final pending in [..._pending.values]) {
-      if (now >= pending.deadline) _abandon(pending);
+      if (now >= pending.endsAt) _abandon(pending);
     }
   }
 
@@ -719,7 +731,7 @@ final class GrainWireClient {
     }
 
     for (final pending in _pending.values) {
-      consider(pending.deadline);
+      consider(pending.endsAt);
       if (_isConnected && !_waits(pending)) consider(pending.lastSentAt + _settings.retryInterval);
     }
 
@@ -800,7 +812,9 @@ final class GrainWireClient {
     if (reply.status == ReplyMessage.ok) return _finish(pending, reply);
 
     // A reply does not say which copy it answers, so what counts is how many copies are left that may have run.
-    pending.awaited--;
+    pending
+      ..awaited = max(0, pending.awaited - 1)
+      ..giveUpAt = null;
     final isCommandError = reply.status == 'error' && pending.kind == _RequestKind.command;
     // The room could not be reached. This copy may have run or may run yet, so the request is sent again.
     if (isCommandError && reply.code == 'unavailable') return _sendAgainLater(pending);
@@ -831,7 +845,7 @@ final class GrainWireClient {
     pending.refusal = reply;
     refused(reply);
     _finishIfRefused(pending);
-    if (pending.awaited <= 0) _abandon(pending);
+    if (pending.awaited == 0) _wakeBy(pending.giveUpAt = _clock() + _lateReplyWait);
   }
 
   /// Sets the timer, which leaves out what is held (see [_Pending.isHeld]): this may be so no longer.

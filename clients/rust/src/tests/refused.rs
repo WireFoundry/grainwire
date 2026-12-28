@@ -132,7 +132,7 @@ async fn c44_a_command_has_an_unknown_outcome_when_one_copy_is_refused_and_the_o
 }
 
 #[tokio::test(start_paused = true)]
-async fn c44_a_command_has_an_unknown_outcome_at_once_when_no_other_copy_can_be_answered_any_more() {
+async fn c44_a_command_has_an_unknown_outcome_soon_when_only_a_copy_of_the_connection_before_has_no_reply() {
     for code in REFUSALS {
         let g = Gateway::new();
         let (_client, room, _updates) = g.joined(Options::new(), &first()).await;
@@ -143,8 +143,54 @@ async fn c44_a_command_has_an_unknown_outcome_at_once_when_no_other_copy_can_be_
         g.reply(&g.until_sent("sys/join", 2).await, JOINED).await;
         let second = g.until_sent("cmd/add", 2).await;
         g.reply(&second, &refusal(code)).await;
+        g.wait(2900).await;
+        assert!(!adding.is_over(), "the gateway can pass on a reply to the first copy: {code}");
+        g.wait(200).await;
         assert_unknown(adding, &second, code);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn c44_a_reply_that_the_gateway_passes_on_from_the_connection_before_is_not_taken_for_the_last_one() {
+    for runs in [true, false] {
+        let g = Gateway::new();
+        let (_client, room, _updates) = g.joined(Options::new(), &first()).await;
+        let adding = requesting(&room, "add").await;
+        let sent = g.until_sent("cmd/add", 1).await;
+        g.reconnected(Acceptance::default()).await;
+        g.deliver(&first()).await;
+        g.reply(&g.until_sent("sys/join", 2).await, JOINED).await;
+        let second = g.until_sent("cmd/add", 2).await;
+        g.reply(&sent, &refusal("not-committed")).await;
+        g.wait(2000).await;
+        assert!(!adding.is_over());
+        if runs {
+            g.reply(&second, &ok("5")).await;
+            assert_eq!(adding.succeeded().as_str(), "5");
+        } else {
+            g.reply(&second, &refusal("nope")).await;
+            assert_refused(adding, "nope");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn c44_a_reply_passed_on_before_the_command_is_sent_again_does_not_count_for_the_copies_after_it() {
+    let g = Gateway::new();
+    let options = Options::new().request_timeout(Duration::from_secs(20));
+    let (_client, room, _updates) = g.joined(options, &first()).await;
+    let adding = requesting(&room, "add").await;
+    let sent = g.until_sent("cmd/add", 1).await;
+    g.reconnected(Acceptance::default()).await;
+    g.reply(&sent, UNAVAILABLE).await;
+    g.deliver(&first()).await;
+    g.reply(&g.until_sent("sys/join", 2).await, JOINED).await;
+    let third = g.until_sent("cmd/add", 3).await;
+    g.reply(&third, &refusal("not-committed")).await;
+    g.wait(5000).await;
+    assert!(!adding.is_over(), "one of the two copies on this connection has no reply yet");
+    g.reply(&third, &ok("5")).await;
+    assert_eq!(adding.succeeded().as_str(), "5");
 }
 
 #[tokio::test(start_paused = true)]
@@ -177,6 +223,7 @@ async fn a_command_is_sent_again_when_one_copy_is_refused_and_the_room_cannot_be
 
     // The copy for which the room could not be reached may have run.
     g.reply(&third, &refusal("nope")).await;
+    g.wait(3100).await;
     assert_unknown(adding, &second, "nope");
 }
 
@@ -205,6 +252,7 @@ async fn a_command_of_a_room_that_closed_while_the_client_was_away_has_an_unknow
     g.reply(&g.until_sent("sys/join", 2).await, NO_ROOM).await;
     let second = g.until_sent("cmd/add", 2).await;
     g.reply(&second, NOT_JOINED).await;
+    g.wait(3100).await;
     assert_unknown(adding, &second, "not-joined");
     assert_eq!(room.closed_reason(), Some(ClosedReason::Lost));
 }
@@ -254,11 +302,8 @@ async fn c45_a_stale_command_does_not_end_the_room_that_was_created_in_place_of_
         let second = g.until_sent("cmd/add", 2).await;
         assert_eq!(second.body["ri"], "i1");
         g.reply(&second, &refusal("stale-room")).await;
-        if may_have_run {
-            assert_unknown(adding, &second, "stale-room");
-        } else {
-            assert_refused(adding, "stale-room");
-        }
+        let stale = adding;
+        assert_eq!(stale.is_over(), !may_have_run);
         assert_eq!(room.closed_reason(), None);
 
         if is_lost {
@@ -293,6 +338,12 @@ async fn c45_a_stale_command_does_not_end_the_room_that_was_created_in_place_of_
         g.reply(&g.until_sent("cmd/add", commands + 2).await, &refusal("stale-room")).await;
         assert_refused(adding, "stale-room");
         assert_eq!(room.closed_reason(), Some(ClosedReason::Lost));
+        g.wait(3100).await;
+        if may_have_run {
+            assert_unknown(stale, &second, "stale-room");
+        } else {
+            assert_refused(stale, "stale-room");
+        }
     }
 }
 

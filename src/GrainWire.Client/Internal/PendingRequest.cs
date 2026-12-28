@@ -30,7 +30,13 @@ internal sealed class PendingRequest(string commandId, RequestKind kind, string 
     /// </summary>
     public required DateTimeOffset ExpiresAt { get; init; }
 
-    public bool IsOverdue(long now, DateTimeOffset timeOfDay) => now >= Deadline || timeOfDay >= ExpiresAt;
+    /// <summary>
+    /// When a command is given up before its time is up, because only copies of earlier connections have no reply yet; null
+    /// when it is not.
+    /// </summary>
+    public long? GiveUpAt { get; set; }
+
+    public bool IsOverdue(long now, DateTimeOffset timeOfDay) => now >= Deadline || now >= GiveUpAt || timeOfDay >= ExpiresAt;
 
     public long LastSentAt { get; set; }
 
@@ -62,7 +68,7 @@ internal sealed class PendingRequest(string commandId, RequestKind kind, string 
     /// True for a command that is not sent again for now: one copy was refused, and the reply to another, which may still
     /// run, is on its way. One more copy would only put off the moment at which all of them are answered.
     /// </summary>
-    public bool IsHeld => Refusal is not null && Awaited > 0;
+    public bool IsHeld => Refusal is not null && (Awaited > 0 || GiveUpAt is not null);
 
     /// <summary>
     /// The connection the request was last sent on. Null when it was not sent, or when the gateway said that it did

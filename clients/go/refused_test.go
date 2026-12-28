@@ -127,7 +127,7 @@ func Test_C44_a_command_has_an_unknown_outcome_when_one_copy_is_refused_and_the_
 	})
 }
 
-func Test_C44_a_command_has_an_unknown_outcome_at_once_when_no_other_copy_can_be_answered_any_more(t *testing.T) {
+func Test_C44_a_command_has_an_unknown_outcome_soon_when_only_a_copy_of_the_connection_before_has_no_reply(t *testing.T) {
 	forEach(t, refusalCodes, func(g *scriptedGateway, code string) {
 		_, room := g.joined(Options{})
 		adding := g.requesting(room, "add", nil)
@@ -137,7 +137,50 @@ func Test_C44_a_command_has_an_unknown_outcome_at_once_when_no_other_copy_can_be
 		g.reply(g.untilSent("sys/join", 2), joinedReply)
 		second := g.untilSent("cmd/add", 2)
 		g.reply(second, refusalReply(code))
+		g.wait(2900 * time.Millisecond)
+		check(g, "the gateway can pass on a reply to the first copy", !adding.isOver())
+		g.wait(200 * time.Millisecond)
 		equal(g, "refusal", unknownAfter(g, adding, second), code)
+	})
+}
+
+func Test_C44_a_reply_that_the_gateway_passes_on_from_the_connection_before_is_not_taken_for_the_last_one(t *testing.T) {
+	forEach(t, []string{"ok", "nope"}, func(g *scriptedGateway, last string) {
+		_, room := g.joined(Options{})
+		adding := g.requesting(room, "add", nil)
+		first := g.untilSent("cmd/add", 1)
+		g.reconnected(acceptance{})
+		g.deliver(snapshotOf("e1", 0, 0))
+		g.reply(g.untilSent("sys/join", 2), joinedReply)
+		second := g.untilSent("cmd/add", 2)
+		g.reply(first, refusalReply("not-committed"))
+		g.wait(2 * time.Second)
+		check(g, "the command waits", !adding.isOver())
+		if last == "ok" {
+			g.reply(second, okReply("5"))
+			equal(g, "result", adding.succeeded(g), 5)
+		} else {
+			g.reply(second, refusalReply(last))
+			equal(g, "refusal", refusedWith(g, adding), last)
+		}
+	})
+}
+
+func Test_C44_a_reply_passed_on_before_the_command_is_sent_again_does_not_count_for_the_copies_after_it(t *testing.T) {
+	scripted(t, func(g *scriptedGateway) {
+		_, room := g.joined(Options{RequestTimeout: 20 * time.Second})
+		adding := g.requesting(room, "add", nil)
+		first := g.untilSent("cmd/add", 1)
+		g.reconnected(acceptance{})
+		g.reply(first, unavailableReply)
+		g.deliver(snapshotOf("e1", 0, 0))
+		g.reply(g.untilSent("sys/join", 2), joinedReply)
+		third := g.untilSent("cmd/add", 3)
+		g.reply(third, refusalReply("not-committed"))
+		g.wait(5 * time.Second)
+		check(g, "one of the two copies on this connection has no reply yet", !adding.isOver())
+		g.reply(third, okReply("5"))
+		equal(g, "result", adding.succeeded(g), 5)
 	})
 }
 
@@ -170,6 +213,7 @@ func Test_a_command_is_sent_again_when_one_copy_is_refused_and_the_room_cannot_b
 
 		// The copy for which the room could not be reached may have run.
 		g.reply(third, refusalReply("nope"))
+		g.wait(3100 * time.Millisecond)
 		equal(g, "refusal", unknownAfter(g, adding, second), "nope")
 	})
 }
@@ -200,6 +244,7 @@ func Test_a_command_of_a_room_that_closed_while_the_client_was_away_has_an_unkno
 		g.reply(g.untilSent("sys/join", 2), noRoomReply)
 		second := g.untilSent("cmd/add", 2)
 		g.reply(second, notJoinedReply)
+		g.wait(3100 * time.Millisecond)
 		equal(g, "refusal", unknownAfter(g, adding, second), "not-joined")
 		equal(g, "reason", room.ClosedReason(), ReasonLost)
 	})
@@ -251,11 +296,8 @@ func Test_C45_a_stale_command_does_not_end_the_room_that_was_created_in_place_of
 				second := g.untilSent("cmd/add", 2)
 				equal(g, "room of the command", second.body["ri"], any("i1"))
 				g.reply(second, refusalReply("stale-room"))
-				if test.mayHaveRun {
-					equal(g, "refusal", unknownAfter(g, adding, second), "stale-room")
-				} else {
-					equal(g, "refusal", refusedWith(g, adding), "stale-room")
-				}
+				stale := adding
+				equal(g, "over", stale.isOver(), !test.mayHaveRun)
 				equal(g, "reason", room.ClosedReason(), ClosedReason(""))
 
 				if test.isLost {
@@ -291,6 +333,12 @@ func Test_C45_a_stale_command_does_not_end_the_room_that_was_created_in_place_of
 				g.reply(g.untilSent("cmd/add", commands+2), refusalReply("stale-room"))
 				equal(g, "refusal", refusedWith(g, adding), "stale-room")
 				equal(g, "reason", room.ClosedReason(), ReasonLost)
+				g.wait(3100 * time.Millisecond)
+				if test.mayHaveRun {
+					equal(g, "refusal", unknownAfter(g, stale, second), "stale-room")
+				} else {
+					equal(g, "refusal", refusedWith(g, stale), "stale-room")
+				}
 			})
 		})
 	}

@@ -8,6 +8,7 @@ import dev.grainwire.internal.HiveMqTransport
 import dev.grainwire.internal.JoinOperation
 import dev.grainwire.internal.Lane
 import dev.grainwire.internal.MAX_PENDING
+import dev.grainwire.internal.LATE_REPLY_WAIT
 import dev.grainwire.internal.MAX_UNSENT
 import dev.grainwire.internal.PLAYER_PROPERTY
 import dev.grainwire.internal.PROTOCOL_PROPERTY
@@ -549,8 +550,11 @@ public class GrainWireClient internal constructor(
 
         // The back-off is not started again here: this connection has not shown yet that it lasts.
         connectedAt = clock.now()
-        // A reply goes to the connection its request came on, so none comes any more for what was sent before.
-        for (request in pending.values) request.awaited = 0
+        // Replies to what was sent before are lost with the last connection, but for those the gateway can still pass on.
+        for (request in pending.values) {
+            request.awaited = 0
+            request.giveUpAt = null
+        }
         // From the first connection that offers it, the channel is one of the rooms the client follows.
         if (userChannelOffered) rooms[userRoom.key] = userRoom
         changeState(ClientState.CONNECTED)
@@ -775,7 +779,7 @@ public class GrainWireClient internal constructor(
 
     /** Ends the requests whose time is up. */
     private fun expire(now: Long) {
-        for (request in pending.values.toList()) if (now >= request.deadline) abandon(request)
+        for (request in pending.values.toList()) if (now >= request.endsAt) abandon(request)
     }
 
     private fun tick(now: Long) {
@@ -796,7 +800,7 @@ public class GrainWireClient internal constructor(
         }
 
         for (request in pending.values) {
-            consider(request.deadline)
+            consider(request.endsAt)
             if (isConnected && !waits(request)) consider(request.lastSentAt + settings.retryInterval)
         }
 
@@ -875,7 +879,8 @@ public class GrainWireClient internal constructor(
         if (reply.status == ReplyMessage.OK) return finish(request, reply)
 
         // A reply does not say which copy it answers, so what counts is how many copies are left that may have run.
-        request.awaited--
+        request.awaited = max(0, request.awaited - 1)
+        request.giveUpAt = null
         val isCommandError = reply.status == ReplyMessage.ERROR && request.kind == RequestKind.COMMAND
         // The room could not be reached. This copy may have run or may run yet, so the request is sent again.
         if (isCommandError && reply.code == "unavailable") return sendAgainLater(request)
@@ -904,7 +909,11 @@ public class GrainWireClient internal constructor(
                 request.refusal = reply
                 refused(reply)
                 finishIfRefused(request)
-                if (request.awaited <= 0) abandon(request)
+                if (request.awaited == 0) {
+                    val moment = clock.now() + LATE_REPLY_WAIT
+                    request.giveUpAt = moment
+                    wakeBy(moment)
+                }
             }
         }
     }

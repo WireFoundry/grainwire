@@ -7,6 +7,10 @@ const (
 	maxPending = 1000
 	// How long a leave waits for its reply.
 	leaveTimeout = 5 * time.Second
+
+	// How long a command of which one copy was refused waits for the reply to a copy that was sent on an earlier connection. A
+	// gateway passes such a reply on to the connection after it, but only when it still can.
+	lateReplyWait = 3 * time.Second
 )
 
 // requestKind says what a request is for.
@@ -55,6 +59,9 @@ type pendingRequest struct {
 	awaited int
 	// The last refusal of a copy of a command, while another copy may have run.
 	refusal *replyMessage
+	// When a command is given up before its time is up, because only copies of earlier connections have no reply yet. It is 0
+	// when it is not.
+	giveUpAt time.Duration
 
 	// True once the request was handed to a connection: the server may have it, whatever happened to that connection.
 	mayHaveArrived bool
@@ -66,5 +73,13 @@ type pendingRequest struct {
 // isHeld is true for a command that is not sent again for now: one copy was refused, and the reply to another, which may still
 // run, is on its way. One more copy would only put off the moment at which all of them are answered.
 func (r *pendingRequest) isHeld() bool {
-	return r.refusal != nil && r.awaited > 0
+	return r.refusal != nil && (r.awaited > 0 || r.giveUpAt > 0)
+}
+
+// endsAt is when the request is given up if no reply comes before.
+func (r *pendingRequest) endsAt() time.Duration {
+	if r.giveUpAt > 0 {
+		return min(r.giveUpAt, r.deadline)
+	}
+	return r.deadline
 }

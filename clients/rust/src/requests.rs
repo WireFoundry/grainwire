@@ -12,6 +12,10 @@ use crate::{Data, Error, HistoryOptions, HistoryPage};
 pub(crate) const MAX_PENDING: usize = 1000;
 /// How long a leave waits for its reply.
 pub(crate) const LEAVE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a command of which one copy was refused waits for the reply to a copy that was sent on an earlier connection. A
+/// gateway passes such a reply on to the connection after it, but only when it still can.
+pub(crate) const LATE_REPLY_WAIT: Duration = Duration::from_secs(3);
 /// How long a sync waits for its answer.
 pub(crate) const SYNC_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -84,12 +88,19 @@ pub(crate) struct PendingRequest {
     pub(crate) awaited: usize,
     /// The last refusal of a copy of a command, while another copy may have run.
     pub(crate) refusal: Option<ReplyMessage>,
+    /// When a command is given up before its time is up, because only copies of earlier connections have no reply yet.
+    pub(crate) give_up_at: Option<Duration>,
 }
 
 impl PendingRequest {
     /// True for a command that is not sent again for now: one copy was refused, and the reply to another, which may still run,
     /// is on its way. One more copy would only put off the moment at which all of them are answered.
     pub(crate) fn is_held(&self) -> bool {
-        self.refusal.is_some() && self.awaited > 0
+        self.refusal.is_some() && (self.awaited > 0 || self.give_up_at.is_some())
+    }
+
+    /// When the request is given up if no reply comes before.
+    pub(crate) fn ends_at(&self) -> Duration {
+        self.give_up_at.map_or(self.deadline, |moment| moment.min(self.deadline))
     }
 }

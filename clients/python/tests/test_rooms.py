@@ -1188,7 +1188,7 @@ async def test_C44_a_command_has_an_unknown_outcome_when_one_copy_is_refused_and
 
 
 @refusals
-async def test_C44_a_command_has_an_unknown_outcome_at_once_when_no_other_copy_can_be_answered_any_more(
+async def test_C44_a_command_has_an_unknown_outcome_soon_when_only_a_copy_of_the_connection_before_has_no_reply(
     gateway: ScriptedGateway, code: str
 ) -> None:
     _, room = await gateway.joined()
@@ -1199,7 +1199,49 @@ async def test_C44_a_command_has_an_unknown_outcome_at_once_when_no_other_copy_c
     await gateway.reply(await gateway.until_sent("sys/join", 2), JOINED)
     second = await gateway.until_sent("cmd/add", 2)
     await gateway.reply(second, refusal(code))
+    await gateway.wait(2900)
+    assert not adding.done(), "the gateway can pass on a reply to the first copy"
+    await gateway.wait(200)
     assert unknown_after(adding, second) == code
+
+
+@pytest.mark.parametrize("runs", [True, False], ids=["the other one runs", "the other one is refused too"])
+async def test_C44_a_reply_that_the_gateway_passes_on_from_the_connection_before_is_not_taken_for_the_last_one(
+    gateway: ScriptedGateway, runs: bool
+) -> None:
+    _, room = await gateway.joined()
+    adding = await gateway.start(room.request("add"))
+    first = await gateway.until_sent("cmd/add", 1)
+    await gateway.reconnected()
+    await gateway.deliver(snapshot())
+    await gateway.reply(await gateway.until_sent("sys/join", 2), JOINED)
+    second = await gateway.until_sent("cmd/add", 2)
+    await gateway.reply(first, refusal("not-committed"))
+    await gateway.wait(2000)
+    assert not adding.done()
+    await gateway.reply(second, ok(5) if runs else refusal("nope"))
+    if runs:
+        assert adding.result() == 5
+    else:
+        assert refused_with(adding) == "nope"
+
+
+async def test_C44_a_reply_passed_on_before_the_command_is_sent_again_does_not_count_for_the_copies_after_it(
+    gateway: ScriptedGateway,
+) -> None:
+    _, room = await gateway.joined()
+    adding = await gateway.start(room.request("add", timeout=20))
+    first = await gateway.until_sent("cmd/add", 1)
+    await gateway.reconnected()
+    await gateway.reply(first, UNAVAILABLE)
+    await gateway.deliver(snapshot())
+    await gateway.reply(await gateway.until_sent("sys/join", 2), JOINED)
+    third = await gateway.until_sent("cmd/add", 3)
+    await gateway.reply(third, refusal("not-committed"))
+    await gateway.wait(5000)
+    assert not adding.done(), "one of the two copies on this connection has no reply yet"
+    await gateway.reply(third, ok(5))
+    assert adding.result() == 5
 
 
 async def test_a_command_is_sent_again_on_the_next_connection_after_one_of_its_copies_was_refused(
@@ -1232,6 +1274,7 @@ async def test_a_command_is_sent_again_when_one_copy_is_refused_and_the_room_can
 
     # The copy for which the room could not be reached may have run.
     await gateway.reply(third, refusal("nope"))
+    await gateway.wait(3100)
     assert unknown_after(adding, second) == "nope"
 
 
@@ -1258,6 +1301,7 @@ async def test_a_command_of_a_room_that_closed_while_the_client_was_away_has_an_
     await gateway.reconnected()
     await gateway.reply(await gateway.until_sent("sys/join", 2), {"status": "error", "code": "room-not-found"})
     await gateway.reply(await gateway.until_sent("cmd/add", 2), NOT_JOINED)
+    await gateway.wait(3100)
     assert isinstance(adding.exception(), OutcomeUnknownError)
     assert room.closed_reason is ClosedReason.LOST
 
@@ -1303,8 +1347,9 @@ async def test_C45_a_stale_command_does_not_end_the_room_that_was_created_in_pla
     second = await gateway.until_sent("cmd/add", 2)
     assert second.body["ri"] == "i1"
     await gateway.reply(second, refusal("stale-room"))
-    assert isinstance(adding.exception(), OutcomeUnknownError if may_have_run else RoomError)
+    assert adding.done() is not may_have_run
     assert not room.is_closed
+    stale = adding
 
     if is_lost:
         # A command the app makes now is meant for what it sees, the old room. It changes nothing and ends nothing.
@@ -1339,6 +1384,8 @@ async def test_C45_a_stale_command_does_not_end_the_room_that_was_created_in_pla
     await gateway.reply(await gateway.until_sent("cmd/add", commands + 2), refusal("stale-room"))
     assert refused_with(adding) == "stale-room"
     assert room.closed_reason is ClosedReason.LOST
+    await gateway.wait(3100)
+    assert isinstance(stale.exception(), OutcomeUnknownError if may_have_run else RoomError)
 
 
 async def test_C45_a_sync_whose_snapshot_is_lost_tells_that_the_room_was_created_again(

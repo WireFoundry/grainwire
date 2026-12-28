@@ -29,6 +29,10 @@ actor ClientCore {
     /// How long a leave waits for its reply, in milliseconds.
     static let leaveTimeout = 5_000
 
+    /// How long a command of which one copy was refused waits for the reply to a copy that was sent on an earlier connection, in
+    /// milliseconds. A gateway passes such a reply on to the connection after it, but only when it still can.
+    private static let lateReplyWait = 3_000
+
     nonisolated let lane: any Lane
     nonisolated let settings: Settings
     nonisolated let published = Mutex(Values())
@@ -270,7 +274,8 @@ actor ClientCore {
         if reply.status == .ok { return finish(request, .success(reply)) }
 
         // A reply does not say which copy it answers, so what counts is how many copies are left that may have run.
-        request.awaited -= 1
+        request.awaited = max(0, request.awaited - 1)
+        request.giveUpAt = nil
         let isCommandError = reply.status == .error && request.kind == .command
         // The room could not be reached. This copy may have run or may run yet, so the request is sent again.
         if isCommandError, reply.code == "unavailable" { return sendAgainLater(request) }
@@ -297,7 +302,11 @@ actor ClientCore {
         request.refusal = reply
         refused(reply)
         finishIfRefused(request)
-        if request.awaited <= 0 { abandon(request) }
+        if request.awaited == 0 {
+            let moment = now + Self.lateReplyWait
+            request.giveUpAt = moment
+            wake(by: moment)
+        }
     }
 
     /// Sets the timer, which leaves out what is held (see `PendingRequest`): this may be so no longer.
@@ -353,7 +362,7 @@ actor ClientCore {
 
     /// Ends the requests whose time is up.
     func expire(_ now: Int) {
-        for request in pendingInOrder where now >= request.deadline { abandon(request) }
+        for request in pendingInOrder where now >= request.endsAt { abandon(request) }
     }
 
     private func tick(_ now: Int) {
@@ -372,7 +381,7 @@ actor ClientCore {
         }
 
         for request in pending.values {
-            consider(request.deadline)
+            consider(request.endsAt)
             if isConnected, !waits(request) { consider(request.lastSentAt + settings.retryInterval) }
         }
         for room in rooms.values { consider(nextDeadline(of: room)) }
@@ -423,9 +432,15 @@ final class PendingRequest {
     /// The last refusal of a copy of a command, while another copy may have run.
     var refusal: ReplyMessage?
 
+    /// When a command is given up before its time is up, because only copies of earlier connections have no reply yet.
+    var giveUpAt: Int?
+
+    /// When the request is given up if no reply comes before.
+    var endsAt: Int { min(giveUpAt ?? deadline, deadline) }
+
     /// True for a command that is not sent again for now: one copy was refused, and the reply to another, which may still run, is
     /// on its way. One more copy would only put off the moment at which all of them are answered.
-    var isHeld: Bool { refusal != nil && awaited > 0 }
+    var isHeld: Bool { refusal != nil && (awaited > 0 || giveUpAt != nil) }
 
     init(
         cmd: String, order: Int, kind: Kind, room: String, topic: String, payload: Data, deadline: Int, lastSentAt: Int,

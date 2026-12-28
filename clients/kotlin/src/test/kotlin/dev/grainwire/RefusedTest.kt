@@ -118,7 +118,7 @@ class RefusedTest {
 
     @ParameterizedTest
     @FieldSource("REFUSALS")
-    fun `C44 a command has an unknown outcome at once when no other copy can be answered any more`(code: String) =
+    fun `C44 a command has an unknown outcome soon when only a copy of the connection before has no reply`(code: String) =
         scripted {
             val room = join(connected())
             val adding = start { room.request("add") }
@@ -126,8 +126,44 @@ class RefusedTest {
             joinedAgain()
             val second = untilSent("cmd/add", 2)
             reply(second, refusal(code))
+            pass(2900)
+            assertTrue(adding.isPending, "the gateway can pass on a reply to the first copy")
+            pass(200)
             assertEquals(code, unknownAfter(adding, second))
         }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `C44 a reply that the gateway passes on from the connection before is not taken for the last one`(runs: Boolean) =
+        scripted {
+            val room = join(connected())
+            val adding = start { room.request("add") }
+            val first = untilSent("cmd/add", 1)
+            joinedAgain()
+            val second = untilSent("cmd/add", 2)
+            reply(first, refusal("not-committed"))
+            pass(2000)
+            assertTrue(adding.isPending)
+            reply(second, if (runs) ok(5) else refusal("nope"))
+            if (runs) assertEquals(JsonPrimitive(5), adding.value) else assertEquals("nope", refusedWith(adding))
+        }
+
+    @Test
+    fun `C44 a reply passed on before the command is sent again does not count for the copies after it`() = scripted {
+        val room = join(connected { requestTimeout = 20.seconds })
+        val adding = start { room.request("add") }
+        val first = untilSent("cmd/add", 1)
+        reconnected()
+        reply(first, unavailable)
+        deliver(snapshot())
+        reply(untilSent("sys/join", 2), joinedReply)
+        val third = untilSent("cmd/add", 3)
+        reply(third, refusal("not-committed"))
+        pass(5000)
+        assertTrue(adding.isPending, "one of the two copies on this connection has no reply yet")
+        reply(third, ok(5))
+        assertEquals(JsonPrimitive(5), adding.value)
+    }
 
     @Test
     fun `a command is sent again on the next connection after one of its copies was refused`() = scripted {
@@ -155,6 +191,7 @@ class RefusedTest {
 
         // The copy for which the room could not be reached may have run.
         reply(third, refusal("nope"))
+        pass(3100)
         assertEquals("nope", unknownAfter(adding, second))
     }
 
@@ -181,6 +218,7 @@ class RefusedTest {
         reply(untilSent("sys/join", 2), refusal("room-not-found"))
         val second = untilSent("cmd/add", 2)
         reply(second, refusal("not-joined"))
+        pass(3100)
         assertEquals("not-joined", unknownAfter(adding, second))
         assertEquals(ClosedReason.LOST, room.closedReason)
     }
@@ -236,7 +274,8 @@ class RefusedTest {
         val second = untilSent("cmd/add", 2)
         assertEquals(JsonPrimitive("i1"), second.body["ri"])
         reply(second, refusal("stale-room"))
-        assertEquals("stale-room", if (mayHaveRun) unknownAfter(adding, second) else refusedWith(adding))
+        val stale = adding
+        assertEquals(mayHaveRun, stale.isPending)
         assertFalse(room.isClosed)
 
         if (snapshotIsLost) {
@@ -272,6 +311,8 @@ class RefusedTest {
         reply(untilSent("cmd/add", commands + 2), refusal("stale-room"))
         assertEquals("stale-room", refusedWith(adding))
         assertEquals(ClosedReason.LOST, room.closedReason)
+        pass(3100)
+        assertEquals("stale-room", if (mayHaveRun) unknownAfter(stale, second) else refusedWith(stale))
     }
 
     @Test

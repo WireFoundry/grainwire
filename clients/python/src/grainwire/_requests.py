@@ -17,6 +17,9 @@ MAX_PENDING = 1000
 LEAVE_TIMEOUT = 5_000
 """How long a leave waits for its reply, in milliseconds."""
 
+LATE_REPLY_WAIT = 3_000
+"""How long a command of which one copy was refused waits for the reply to a copy that was sent on an earlier
+connection, in milliseconds. A gateway passes such a reply on to the connection after it, but only when it still can."""
 
 NOT_JOINED = "not-joined"
 """The gateway does not know that the connection is in the room."""
@@ -63,6 +66,10 @@ class PendingRequest:
     refusal: ReplyMessage | None = None
     """The last refusal of a copy of a command, while another copy may have run."""
 
+    give_up_at: int | None = None
+    """When a command is given up before its time is up, because only copies of earlier connections have no
+    reply yet."""
+
     may_have_arrived: bool = False
     """True once the request was handed to a connection: the server may have it, whatever happened to that
     connection."""
@@ -75,7 +82,12 @@ class PendingRequest:
     def is_held(self) -> bool:
         """True for a command that is not sent again for now: one copy was refused, and the reply to another, which may
         still run, is on its way. One more copy would only put off the moment at which all of them are answered."""
-        return self.refusal is not None and self.awaited > 0
+        return self.refusal is not None and (self.awaited > 0 or self.give_up_at is not None)
+
+    @property
+    def ends_at(self) -> int:
+        """When the request is given up if no reply comes before."""
+        return self.deadline if self.give_up_at is None else min(self.give_up_at, self.deadline)
 
     @property
     def unknown(self) -> OutcomeUnknownError:

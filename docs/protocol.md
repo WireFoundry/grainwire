@@ -396,16 +396,20 @@ or an event sent to them alone. That includes broadcasts kept before they joined
 - If no reply arrives in time, the outcome is **unknown**, not "rejected". Sync to learn the state.
 - Only successful commands are recorded. A retried rejected command is simply evaluated again.
 - **A refusal speaks of one copy.** A command that was sent more than once gets a reply for each copy,
-  on the connection that copy was sent on, and a reply does not say which copy it answers. Since
-  only a success is recorded, `rejected` or `error` for one copy says nothing of the others: an earlier
-  one may have run, with its reply lost, or may be running still, in a save that takes longer than the
-  retry interval. So count the copies that may have run:
+  on the connection that copy was sent on. When that one has ended, the gateway passes the reply on to the
+  client's new connection, if there is one by then with the same client id, player and format. A reply does not
+  say which copy it answers. Since only a success is recorded, `rejected` or `error` for one copy says nothing
+  of the others: an earlier one may have run, with its reply lost, or may be running still, in a save that
+  takes longer than the retry interval. So count the copies that may have run:
   - A command that was sent once and is refused changed nothing. Report the refusal.
   - When it was sent more than once, wait for the replies to the other copies sent on this connection, and
     send no more meanwhile. An `ok` is the outcome. The refusal is the outcome once every copy was refused.
-  - Otherwise the outcome is **unknown**: when the time is up, when the client is closed, and at once when no
-    other copy can be answered any more, because it was sent on an earlier connection. Tell the app the
-    refusal beside it.
+  - Otherwise the outcome is **unknown**: when the time is up, when the client is closed, and soon when only
+    copies sent on earlier connections have no reply yet. Such a reply is usually lost, but it may be one the
+    gateway still passes on, so wait a few seconds for it: 3 in the clients of this repository. Tell the app the
+    refusal beside the unknown outcome.
+  - When the connection ends while you wait, send the command again on the next one, as any other command that
+    has no outcome yet, and go by the replies there. The copies from before still count as ones that may have run.
   - With `not-joined`, `rate-limited` and `too-many-requests` the server did nothing with that copy. It counts
     as one that was never sent. With `unavailable` the copy may have run, and the command is sent again.
   - What a refusal says about the room (`room-not-found`, `not-member`, `stale-room`) holds at once. The command

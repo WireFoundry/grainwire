@@ -1889,6 +1889,17 @@ describe("a command of which a copy is refused", () => {
     expect(refusedWith(adding)).toBe(code);
   });
 
+  it("fails at once although the app's handler throws when it hears that the room is gone", async () => {
+    const { room } = await joined();
+    room.onClosed(() => {
+      throw new Error("the app's own fault");
+    });
+    const adding = followed(room.request("add"));
+    await expect(reply(await untilSent("cmd/add", 1), refusalWith("not-member"))).rejects.toThrow("the app's own fault");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(refusedWith(adding)).toBe("not-member");
+  });
+
   it.each(refusals)("C44: succeeds when the other copy runs (%s)", async (code) => {
     const { room } = await joined();
     const adding = followed(room.request("add"));
@@ -1928,14 +1939,51 @@ describe("a command of which a copy is refused", () => {
     expect(unknownAfter(adding, second)).toBe(code);
   });
 
-  it.each(refusals)("C44: has an unknown outcome at once when no other copy can be answered any more (%s)", async (code) => {
+  it.each(refusals)("C44: has an unknown outcome soon when only a copy of the connection before has no reply (%s)", async (code) => {
     const { room } = await joined();
     const adding = followed(room.request("add"));
     await untilSent("cmd/add", 1);
     await joinedAgain();
     const second = await untilSent("cmd/add", 2);
     await reply(second, refusalWith(code));
+
+    // The gateway can pass on a reply to the first copy.
+    await vi.advanceTimersByTimeAsync(2_800);
+    expect(adding.over).toBe(false);
+    await vi.advanceTimersByTimeAsync(300);
     expect(unknownAfter(adding, second)).toBe(code);
+  });
+
+  it.each([{ runs: true }, { runs: false }])("C44: waits for the last copy after the gateway passed on a reply from the connection before (it runs: $runs)", async ({ runs }) => {
+    const { room } = await joined();
+    const adding = followed(room.request("add"));
+    const first = await untilSent("cmd/add", 1);
+    await joinedAgain();
+    const second = await untilSent("cmd/add", 2);
+    await reply(first, refusalWith("not-committed"));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(adding.over).toBe(false);
+    await reply(second, runs ? { status: "ok", d: 5 } : refusalWith("nope"));
+    if (runs) expect(adding).toEqual({ over: true, value: 5 });
+    else expect(refusedWith(adding)).toBe("nope");
+  });
+
+  it("C44: does not count a reply passed on before it is sent again for the copies after it", async () => {
+    const { room } = await joined(snapshot, { requestTimeoutMs: 20_000 });
+    const adding = followed(room.request("add"));
+    const first = await untilSent("cmd/add", 1);
+    await reconnected();
+    await reply(first, { status: "error", code: "unavailable" });
+    await deliver(snapshot);
+    await reply(await untilSent("sys/join", 2), { status: "ok", code: "joined" });
+    const third = await untilSent("cmd/add", 3);
+    await reply(third, refusalWith("not-committed"));
+
+    // One of the two copies on this connection has no reply yet.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(adding.over).toBe(false);
+    await reply(third, { status: "ok", d: 5 });
+    expect(adding).toEqual({ over: true, value: 5 });
   });
 
   it("is sent again on the next connection", async () => {
@@ -1962,6 +2010,7 @@ describe("a command of which a copy is refused", () => {
 
     // The copy for which the room could not be reached may have run.
     await reply(third, refusalWith("nope"));
+    await vi.advanceTimersByTimeAsync(3_100);
     expect(unknownAfter(adding, second)).toBe("nope");
   });
 
@@ -1984,6 +2033,7 @@ describe("a command of which a copy is refused", () => {
     await reply(await untilSent("sys/join", 2), refusalWith("room-not-found"));
     const second = await untilSent("cmd/add", 2);
     await reply(second, refusalWith("not-joined"));
+    await vi.advanceTimersByTimeAsync(3_100);
     expect(unknownAfter(adding, second)).toBe("not-joined");
     expect(room.closedReason).toBe("lost");
   });
@@ -2040,7 +2090,8 @@ describe("a room that was created again", () => {
     const second = await untilSent("cmd/add", 2);
     expect(second.body.ri).toBe("i1");
     await reply(second, refusalWith("stale-room"));
-    expect(mayHaveRun ? unknownAfter(adding, second) : refusedWith(adding)).toBe("stale-room");
+    const stale = adding;
+    expect(stale.over).toBe(!mayHaveRun);
     expect(room.closed).toBe(false);
 
     if (isLost) {
@@ -2076,6 +2127,8 @@ describe("a room that was created again", () => {
     await reply(await untilSent("cmd/add", commands + 2), refusalWith("stale-room"));
     expect(refusedWith(adding)).toBe("stale-room");
     expect(room.closedReason).toBe("lost");
+    await vi.advanceTimersByTimeAsync(3_100);
+    expect(mayHaveRun ? unknownAfter(stale, second) : refusedWith(stale)).toBe("stale-room");
   });
 
   it("C45: is known from a sync whose snapshot is lost", async () => {

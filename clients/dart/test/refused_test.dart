@@ -110,7 +110,7 @@ void main() {
       expect(unknownAfter(adding, second), code);
     });
 
-    scriptedEach('C44: has an unknown outcome at once when no other copy can be answered any more', refusals, (
+    scriptedEach('C44: has an unknown outcome soon when only a copy of the connection before has no reply', refusals, (
       gateway,
       code,
     ) {
@@ -119,8 +119,47 @@ void main() {
       gateway.untilSent('cmd/add', 1);
       joinedAgain(gateway);
       final second = gateway.untilSent('cmd/add', 2);
-      gateway.reply(second, refusalWith(code));
+      gateway
+        ..reply(second, refusalWith(code))
+        ..pass(2900);
+      expect(adding.value, isNull, reason: 'the gateway can pass on a reply to the first copy');
+      gateway.pass(200);
       expect(unknownAfter(adding, second), code);
+    });
+
+    for (final runs in [true, false]) {
+      scripted('C44: waits for the last copy after the gateway passed on a reply from the connection before '
+          '(it runs: $runs)', (gateway) {
+        final (client: _, :room) = gateway.joined();
+        final adding = Outcome(room.request('add'));
+        final first = gateway.untilSent('cmd/add', 1);
+        joinedAgain(gateway);
+        final second = gateway.untilSent('cmd/add', 2);
+        gateway
+          ..reply(first, refusalWith('not-committed'))
+          ..pass(2000);
+        expect(adding.value, isNull);
+        gateway.reply(second, runs ? {'status': 'ok', 'd': 5} : refusalWith('nope'));
+        expect(runs ? adding.value : refusedWith(adding.value), runs ? 5 : 'nope');
+      });
+    }
+
+    scripted('C44: does not count a reply passed on before it is sent again for the copies after it', (gateway) {
+      final (client: _, :room) = gateway.joined(null, 20000);
+      final adding = Outcome(room.request('add'));
+      final first = gateway.untilSent('cmd/add', 1);
+      gateway
+        ..reconnected()
+        ..reply(first, {'status': 'error', 'code': 'unavailable'})
+        ..deliver(snapshot)
+        ..reply(gateway.untilSent('sys/join', 2), joinedReply);
+      final third = gateway.untilSent('cmd/add', 3);
+      gateway
+        ..reply(third, refusalWith('not-committed'))
+        ..pass(5000);
+      expect(adding.value, isNull, reason: 'one of the two copies on this connection has no reply yet');
+      gateway.reply(third, {'status': 'ok', 'd': 5});
+      expect(adding.value, 5);
     });
 
     scripted('is sent again on the next connection', (gateway) {
@@ -147,7 +186,9 @@ void main() {
       expect(third.at - second.at, lessThanOrEqualTo(4200));
 
       // The copy for which the room could not be reached may have run.
-      gateway.reply(third, refusalWith('nope'));
+      gateway
+        ..reply(third, refusalWith('nope'))
+        ..pass(3100);
       expect(unknownAfter(adding, second), 'nope');
     });
 
@@ -174,7 +215,9 @@ void main() {
         ..reconnected()
         ..reply(gateway.untilSent('sys/join', 2), refusalWith('room-not-found'));
       final second = gateway.untilSent('cmd/add', 2);
-      gateway.reply(second, refusalWith('not-joined'));
+      gateway
+        ..reply(second, refusalWith('not-joined'))
+        ..pass(3100);
       expect(unknownAfter(adding, second), 'not-joined');
       expect(room.closedReason, ClosedReason.lost);
     });
@@ -232,7 +275,8 @@ void main() {
         final second = gateway.untilSent('cmd/add', 2);
         expect(second.body['ri'], 'i1');
         gateway.reply(second, refusalWith('stale-room'));
-        expect(mayHaveRun ? unknownAfter(adding, second) : refusedWith(adding.value), 'stale-room');
+        final stale = adding;
+        expect(stale.value, mayHaveRun ? isNull : isNotNull);
         expect(room.isClosed, isFalse);
 
         if (isLost) {
@@ -269,6 +313,8 @@ void main() {
         gateway.reply(gateway.untilSent('cmd/add', commands + 2), refusalWith('stale-room'));
         expect(refusedWith(adding.value), 'stale-room');
         expect(room.closedReason, ClosedReason.lost);
+        gateway.pass(3100);
+        expect(mayHaveRun ? unknownAfter(stale, second) : refusedWith(stale.value), 'stale-room');
       });
     }
 

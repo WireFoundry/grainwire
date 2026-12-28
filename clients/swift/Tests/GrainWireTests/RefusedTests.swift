@@ -101,7 +101,9 @@ struct RefusedTests {
     }
 
     @Test(arguments: refusals)
-    func `C44 a command has an unknown outcome at once when no other copy can be answered any more`(code: String) throws {
+    func `C44 a command has an unknown outcome soon when only a copy of the connection before has no reply`(
+        code: String
+    ) throws {
         try scripted { gateway in
             let room = try gateway.join(try gateway.connected())
             let adding = gateway.start { try await room.request("add", json: nil) }
@@ -109,7 +111,51 @@ struct RefusedTests {
             try joinedAgain(gateway)
             let second = try gateway.untilSent("cmd/add", 2)
             gateway.reply(second, refusal(code))
+            gateway.pass(2900)
+            #expect(adding.isPending, "the gateway can pass on a reply to the first copy")
+            gateway.pass(200)
             #expect(adding.failure == unknown(second, after: code))
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func `C44 a reply that the gateway passes on from the connection before is not taken for the last one`(
+        runs: Bool
+    ) throws {
+        try scripted { gateway in
+            let room = try gateway.join(try gateway.connected())
+            let adding = gateway.start { try await room.request("add", json: nil) }
+            let first = try gateway.untilSent("cmd/add", 1)
+            try joinedAgain(gateway)
+            let second = try gateway.untilSent("cmd/add", 2)
+            gateway.reply(first, refusal("not-committed"))
+            gateway.pass(2000)
+            #expect(adding.isPending)
+            gateway.reply(second, runs ? ok(5) : refusal("nope"))
+            if runs {
+                #expect(try JSON(adding.value) == 5)
+            } else {
+                #expect(adding.failure == refused("nope"))
+            }
+        }
+    }
+
+    @Test
+    func `C44 a reply passed on before the command is sent again does not count for the copies after it`() throws {
+        try scripted { gateway in
+            let room = try gateway.join(try gateway.connected { $0.requestTimeout = .seconds(20) })
+            let adding = gateway.start { try await room.request("add", json: nil) }
+            let first = try gateway.untilSent("cmd/add", 1)
+            gateway.reconnected()
+            gateway.reply(first, unavailable)
+            gateway.deliver(snapshot())
+            gateway.reply(try gateway.untilSent("sys/join", 2), joinedReply)
+            let third = try gateway.untilSent("cmd/add", 3)
+            gateway.reply(third, refusal("not-committed"))
+            gateway.pass(5000)
+            #expect(adding.isPending, "one of the two copies on this connection has no reply yet")
+            gateway.reply(third, ok(5))
+            #expect(try JSON(adding.value) == 5)
         }
     }
 
@@ -142,6 +188,7 @@ struct RefusedTests {
 
             // The copy for which the room could not be reached may have run.
             gateway.reply(third, refusal("nope"))
+            gateway.pass(3100)
             #expect(adding.failure == unknown(second, after: "nope"))
         }
     }
@@ -172,6 +219,7 @@ struct RefusedTests {
             gateway.reply(try gateway.untilSent("sys/join", 2), refusal("room-not-found"))
             let second = try gateway.untilSent("cmd/add", 2)
             gateway.reply(second, refusal("not-joined"))
+            gateway.pass(3100)
             #expect(adding.failure == unknown(second, after: "not-joined"))
             #expect(room.closedReason == .lost)
         }
@@ -234,7 +282,8 @@ struct RefusedTests {
             let second = try gateway.untilSent("cmd/add", 2)
             #expect(second.body["ri"] == "i1")
             gateway.reply(second, refusal("stale-room"))
-            #expect(adding.failure == (mayHaveRun ? unknown(second, after: "stale-room") : refused("stale-room")))
+            let stale = adding
+            #expect(stale.isPending == mayHaveRun)
             #expect(!room.isClosed)
 
             if snapshotIsLost {
@@ -270,6 +319,8 @@ struct RefusedTests {
             gateway.reply(try gateway.untilSent("cmd/add", commands + 2), refusal("stale-room"))
             #expect(adding.failure == refused("stale-room"))
             #expect(room.closedReason == .lost)
+            gateway.pass(3100)
+            #expect(stale.failure == (mayHaveRun ? unknown(second, after: "stale-room") : refused("stale-room")))
         }
     }
 

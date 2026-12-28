@@ -18,7 +18,7 @@ use crate::protocol::{
     USER_CHANNEL_PROPERTY, inbox_topic, read_message,
 };
 use crate::queue::Queue;
-use crate::requests::{MAX_PENDING, Outcome, PendingRequest, Purpose};
+use crate::requests::{LATE_REPLY_WAIT, MAX_PENDING, Outcome, PendingRequest, Purpose};
 use crate::room_core::RoomCore;
 use crate::transport::{Accepted, Connection, Listener, Transport};
 use crate::{ClientState, Error, Options};
@@ -344,6 +344,7 @@ impl Core {
             copies: 0,
             awaited: 0,
             refusal: None,
+            give_up_at: None,
         };
         let waits_for_room = self.waits_for_room(&request);
         self.pending_commands += usize::from(is_command);
@@ -539,6 +540,7 @@ impl Core {
 
         // A reply does not say which copy it answers, so what counts is how many copies are left that may have run.
         request.awaited = request.awaited.saturating_sub(1);
+        request.give_up_at = None;
         let is_command_error = reply.status == Status::Error && request.purpose.is_command();
         // The room could not be reached. This copy may have run or may run yet, so the request is sent again.
         if is_command_error && reply.code() == "unavailable" {
@@ -563,15 +565,16 @@ impl Core {
             // Another copy may be running still, a save that takes longer than the retry interval say, and only a command that
             // succeeded is remembered: the refusal of one copy says nothing of the others.
             let ri = request.ri.clone();
-            let is_last = request.awaited == 0;
             self.end_if_gone(id, ri.as_deref(), &reply);
+            let give_up_at = self.now() + LATE_REPLY_WAIT;
             if let Some(request) = self.pending.get_mut(&number) {
                 request.refusal = Some(reply);
+                if request.awaited == 0 {
+                    request.give_up_at = Some(give_up_at);
+                    self.wake(give_up_at);
+                }
             }
             self.finish_if_refused(number);
-            if is_last {
-                self.abandon(number);
-            }
         } else {
             // It changes nothing in the room, so that its first refusal is its answer.
             if let Purpose::Page(id, _) = request.purpose {
@@ -681,7 +684,7 @@ impl Core {
 
     /// Ends the requests whose time is up.
     fn expire(&mut self, now: Duration) {
-        for number in self.numbers_of(|request| now >= request.deadline) {
+        for number in self.numbers_of(|request| now >= request.ends_at()) {
             self.abandon(number);
         }
     }
@@ -704,7 +707,7 @@ impl Core {
     fn next_deadline(&self) -> Option<Duration> {
         let requests = self.pending.values().flat_map(|request| {
             let is_sent_again = self.is_connected() && !self.waits(request);
-            [Some(request.deadline), is_sent_again.then(|| request.last_sent_at + self.options.retry_interval)]
+            [Some(request.ends_at()), is_sent_again.then(|| request.last_sent_at + self.options.retry_interval)]
         });
         let is_connected = self.is_connected();
         let rooms =
@@ -838,9 +841,10 @@ impl Core {
 
         // The back-off is not started again here: this connection has not shown yet that it lasts.
         self.connected_at = self.now();
-        // A reply goes to the connection its request came on, so none comes any more for what was sent before.
+        // Replies to what was sent before are lost with the last connection, but for those the gateway can still pass on.
         for request in self.pending.values_mut() {
             request.awaited = 0;
+            request.give_up_at = None;
         }
         // From the first connection that offers it, the channel is one of the rooms the client follows.
         if self.user_channel_offered {

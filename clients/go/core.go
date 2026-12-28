@@ -377,7 +377,8 @@ func (c *core) receiveReply(reply *replyMessage) {
 	}
 
 	// A reply does not say which copy it answers, so what counts is how many copies are left that may have run.
-	request.awaited--
+	request.awaited = max(0, request.awaited-1)
+	request.giveUpAt = 0
 	isCommandError := request.kind == commandRequest && reply.status == "error"
 	// The room could not be reached. This copy may have run or may run yet, so the request is sent again.
 	if isCommandError && reply.code == "unavailable" {
@@ -407,8 +408,9 @@ func (c *core) receiveReply(reply *replyMessage) {
 		request.refusal = reply
 		request.refused(reply)
 		c.finishIfRefused(request)
-		if request.awaited <= 0 {
-			c.abandon(request, nil)
+		if request.awaited == 0 {
+			request.giveUpAt = c.now() + lateReplyWait
+			c.wake(request.giveUpAt)
 		}
 	}
 }
@@ -477,7 +479,7 @@ func (c *core) awake() {
 // expire ends the requests whose time is up.
 func (c *core) expire(now time.Duration) {
 	for _, request := range c.allPending() {
-		if now >= request.deadline {
+		if now >= request.endsAt() {
 			c.abandon(request, nil)
 		}
 	}
@@ -498,7 +500,7 @@ func (c *core) tick(now time.Duration) {
 func (c *core) nextDeadline() (time.Duration, bool) {
 	var next earliest
 	for _, request := range c.pending {
-		next.add(request.deadline)
+		next.add(request.endsAt())
 		if c.isConnected() && !c.waits(request) {
 			next.add(request.lastSentAt + c.options.RetryInterval)
 		}
@@ -860,9 +862,9 @@ func (c *core) connected(answer accepted) {
 
 	// The back-off is not started again here: this connection has not shown yet that it lasts.
 	c.connectedAt = c.now()
-	// A reply goes to the connection its request came on, so none comes any more for what was sent before.
+	// Replies to what was sent before are lost with the last connection, but for those the gateway can still pass on.
 	for _, request := range c.pending {
-		request.awaited = 0
+		request.awaited, request.giveUpAt = 0, 0
 	}
 	// From the first connection that offers it, the channel is one of the rooms the client follows.
 	if c.userChannelOffered {

@@ -19,6 +19,10 @@ public sealed class GrainWireClient : IAsyncDisposable
     private static readonly TimeSpan s_tickInterval = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan s_housekeepingTimeout = TimeSpan.FromSeconds(5);
 
+    // How long a command of which one copy was refused waits for the reply to a copy that was sent on an earlier connection.
+    // A gateway passes such a reply on to the connection after it, but only when it still can.
+    private static readonly TimeSpan s_lateReplyWait = TimeSpan.FromSeconds(3);
+
     // Guarded by Gate. Methods named ...Locked expect the caller to hold it. Nothing is awaited and no app code is
     // called while it is held: handlers go through Callbacks, which runs them after the lock is released.
     private readonly Dictionary<string, Room> _rooms = new(StringComparer.Ordinal);
@@ -740,10 +744,12 @@ public sealed class GrainWireClient : IAsyncDisposable
                 _connectedAt = Now;
                 _reconnecting = false;
 
-                // A reply goes to the connection its request came on, so none comes any more for what was sent before.
+                // Replies to what was sent before are lost with the last connection, but for those the gateway can still
+                // pass on.
                 foreach (PendingRequest pending in _pending.Values)
                 {
                     pending.Awaited = 0;
+                    pending.GiveUpAt = null;
                 }
 
                 SetStateLocked(ConnectionState.Connected);
@@ -1103,7 +1109,8 @@ public sealed class GrainWireClient : IAsyncDisposable
         }
 
         // A reply does not say which copy it answers, so what counts is how many copies are left that may have run.
-        pending.Awaited--;
+        pending.Awaited = Math.Max(0, pending.Awaited - 1);
+        pending.GiveUpAt = null;
         bool isCommandError = reply.Status == ReplyStatus.Error && pending.Kind == RequestKind.Command;
         if (isCommandError && reply.Code == Wire.Unavailable)
         {
@@ -1138,9 +1145,9 @@ public sealed class GrainWireClient : IAsyncDisposable
             pending.Refusal = reply;
             pending.Refused(reply);
             SettleIfRefusedLocked(pending);
-            if (pending.Awaited <= 0)
+            if (pending.Awaited == 0)
             {
-                AbandonLocked(pending);
+                pending.GiveUpAt = Now + (long)s_lateReplyWait.TotalMilliseconds;
             }
         }
     }

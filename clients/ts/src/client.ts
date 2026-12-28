@@ -247,6 +247,11 @@ interface Pending {
   /** The last refusal of a copy of a command, while another copy may have run. */
   refusal: ReplyEnvelope | undefined;
   /**
+   * When a command is given up before its time is up, because only copies of earlier connections have no reply yet.
+   * Undefined when it is not.
+   */
+  giveUpAt: number | undefined;
+  /**
    * For a command, which can change the room: called with every refusal, at once, also while another copy may still run.
    * Undefined for a request whose first refusal is its answer.
    */
@@ -265,7 +270,7 @@ interface Pending {
  * run, is on its way. One more copy would only put off the moment at which all of them are answered.
  */
 function isHeld(pending: Pending): boolean {
-  return pending.refusal !== undefined && pending.awaited > 0;
+  return pending.refusal !== undefined && (pending.awaited > 0 || pending.giveUpAt !== undefined);
 }
 
 /** True for a refusal because of a limit that passes. The gateway did nothing with the request. */
@@ -296,6 +301,12 @@ const morePacketsBytes = 1_048_576;
  * again, so that the app cannot take all of them.
  */
 const maxUnsent = 1_000;
+
+/**
+ * How long a command of which one copy was refused waits for the reply to a copy that was sent on an earlier connection.
+ * A gateway passes such a reply on to the connection after it, but only when it still can.
+ */
+const lateReplyWaitMs = 3_000;
 
 /** MQTT 5's "maximum connect time": the reason code the gateway closes a connection with when its token expires. */
 const tokenExpired = 0xa0;
@@ -624,6 +635,7 @@ export class GrainWireClient {
         mayHaveArrived: false,
         copies: 0,
         awaited: 0,
+        giveUpAt: undefined,
         refusal: undefined,
         refused,
         sentOn: undefined,
@@ -769,8 +781,12 @@ export class GrainWireClient {
           if (this.userChannelOffered) this.rooms.set(this.userRoom.key, this.userRoom);
           this.connections++;
           this.unacknowledged = 0;
-          // A reply goes to the connection its request came on, so none comes any more for what was sent before.
-          for (const pending of this.pending.values()) pending.awaited = 0;
+          // Replies to what was sent before are lost with the last connection, but for those the gateway can still pass on.
+          for (const pending of this.pending.values()) {
+            pending.awaited = 0;
+            pending.giveUpAt = undefined;
+          }
+
           this.setState("connected");
           if (settled) {
             void this.resume();
@@ -963,7 +979,8 @@ export class GrainWireClient {
     }
 
     // A reply does not say which copy it answers, so what counts is how many copies are left that may have run.
-    pending.awaited--;
+    pending.awaited = Math.max(0, pending.awaited - 1);
+    pending.giveUpAt = undefined;
     const isCommandError = reply.status === "error" && pending.kind === "command";
     // The room could not be reached. This copy may have run or may run yet, so the retry timer sends the request again.
     if (isCommandError && reply.code === "unavailable") return;
@@ -994,9 +1011,11 @@ export class GrainWireClient {
     // Another copy may be running still, a save that takes longer than the retry interval say, and only a command that
     // succeeded is remembered: the refusal of one copy says nothing of the others.
     pending.refusal = reply;
-    pending.refused(reply);
+    if (pending.awaited === 0) pending.giveUpAt = Date.now() + lateReplyWaitMs;
     this.settleIfRefused(pending);
-    if (pending.awaited <= 0) this.abandon(pending);
+
+    // Last, because it calls handlers of the app, which can throw. What awaits the request still goes on after them.
+    pending.refused(reply);
   }
 
   /** Ends a command once every copy of it has been refused: only then is it certain that nothing changed. */
@@ -1017,7 +1036,7 @@ export class GrainWireClient {
 
   private tick(now: number): void {
     for (const pending of [...this.pending.values()]) {
-      if (now >= pending.deadline) this.abandon(pending);
+      if (now >= Math.min(pending.deadline, pending.giveUpAt ?? Infinity)) this.abandon(pending);
       else if (this._state === "connected" && now - pending.lastSentAt >= this.settings.retryIntervalMs && !this.waits(pending)) this.publish(pending);
     }
 
