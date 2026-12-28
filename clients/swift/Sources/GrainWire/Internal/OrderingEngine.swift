@@ -113,9 +113,10 @@ struct OrderingEngine {
         notGivenFrom = min(from, notGivenFrom ?? from)
     }
 
-    /// Call when a snapshot should have arrived (after a successful join) but may have been lost.
-    mutating func expectBaseline(now: Int) {
-        if !isReady { waitingSince = waitingSince ?? now }
+    /// Call when a snapshot should have arrived (after a successful join) but may have been lost. `ri` is the incarnation the
+    /// server says the client is in now, if it named one: a client that follows another one has no baseline of it yet.
+    mutating func expectBaseline(ri: String?, now: Int) {
+        if stream == nil || (ri != nil && ri != stream?.ri) { waitingSince = waitingSince ?? now }
     }
 
     mutating func receive(_ snapshot: SnapshotMessage, now: Int) -> [OrderingAction] {
@@ -207,12 +208,16 @@ struct OrderingEngine {
     /// The server answered a sync with "resynced": just before, it sent a snapshot of the stream that is current, and the reply
     /// says which one (`ri`, `se`, `at`; nil where the reply has none). If that very snapshot was refused because it belongs to
     /// a stream the client had left, the client was wrong about which of the two streams is over (it had followed a late
-    /// snapshot of an epoch it had never seen), and the snapshot is applied after all.
+    /// snapshot of an epoch it had never seen), and the snapshot is applied after all. A snapshot of an incarnation the client
+    /// does not follow yet was lost: the client asks for it again soon.
     mutating func confirmResynced(ri: String?, se: String?, at: Int?, now: Int) -> [OrderingAction] {
         // That a refused snapshot arrived after the sync was sent does not make it the answer: the answer can be lost, and a
         // late snapshot of the stream that really is over can arrive in its place. So it has to be the snapshot the reply
         // names, and a reply that names none (an older server) overrides nothing. Only the last snapshot to arrive is kept.
-        guard let refused, refused.ri == ri, refused.se == se, refused.at == at else { return [] }
+        guard let refused, refused.ri == ri, refused.se == se, refused.at == at else {
+            expectBaseline(ri: ri, now: now)
+            return []
+        }
         if couldHideKeptEvents(refused) {
             // The sync named no place, since the client has seen no kept event. The next one does, and `tick` sends it.
             held = refused

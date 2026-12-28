@@ -15,7 +15,7 @@ struct OrderingTracesTests {
         var description: String
     }
 
-    @Test(arguments: [("stream.json", 22), ("history.json", 15), ("handler-queue.json", 7), ("random.json", 300)])
+    @Test(arguments: [("stream.json", 25), ("history.json", 15), ("handler-queue.json", 7), ("random.json", 300)])
     func `C33 every ordering trace gives the app what it says`(file: String, count: Int) throws {
         let traces = try #require(try JSON(Data(contentsOf: Self.directory.appending(path: file)))["traces"]?.array)
         #expect(traces.count == count)
@@ -87,7 +87,7 @@ struct OrderingTracesTests {
             }
             if step["inSync"] != nil { return engine.confirmInSync(now: ms) }
             if step["joined"] != nil {
-                engine.expectBaseline(now: ms)
+                engine.expectBaseline(ri: step["ri"]?.string, now: ms)
                 return []
             }
             if let from = step["notGiven"]?.integer {

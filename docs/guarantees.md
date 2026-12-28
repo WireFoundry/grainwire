@@ -59,8 +59,15 @@ a handler marks: those the app does see, each one, for as long as the room keeps
   one of those runs again. In a persistent room this memory is saved with the room.
 - **A timeout means "unknown", not "rejected".** If no reply arrives in time, the client
   reports `OutcomeUnknownError`. The command may have been applied; sync to find out.
+- **A refusal means that nothing changed.** A client that sent a command more than once can be told
+  that one copy was refused while another has run, or is still running. It then waits for the other
+  replies: a success counts, and the app gets the refusal only once every copy was refused. When it
+  cannot know, it reports `OutcomeUnknownError`, with the refusal as its cause.
 - **Commands name the room they are meant for.** A command queued for a room that was since
-  closed and re-created under the same id is refused (`stale-room`).
+  closed and re-created under the same id is refused (`stale-room`). That ends only the room it was
+  meant for: a client that is in the new one by then stays in it.
+- **A limit that passes ends no room.** When a client with many rooms reconnects and the gateway
+  refuses some of its joins for their rate, the client joins those rooms again a little later.
 
 ## Events for server code
 

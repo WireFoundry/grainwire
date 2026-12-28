@@ -47,7 +47,8 @@ It needs Dart 3.14 or later (Flutter 3.50 or later).
 - **Kept events.** When the room keeps events (`keep: true` on the server), the ones you missed are replayed to your
   `on(...)` handlers before the snapshot, in order, each once. Older ones can be read page by page.
 - **Safe retries.** A request without a reply is re-sent with the same command id, so it never runs twice. If no reply
-  arrives in time you get `OutcomeUnknownException`, never a false "rejected".
+  arrives in time you get `OutcomeUnknownException`, never a false "rejected". The same when one copy was refused and
+  another may have run, or may run yet: you get the refusal itself only once every copy was refused.
 - **Reconnecting.** With back-off; rooms are re-joined and requests in flight are re-sent.
 - **The life of a phone app.** `pause()` and `resume()` close and reopen the connection around the time the app is in
   the background. See [Phones](#phones).
@@ -145,7 +146,7 @@ All of them extend the sealed class `GrainWireException`.
 |---|---|
 | `RejectedException` (`code`, `reason`) | The room refused the command. Nothing changed. |
 | `RoomException` (`code`, `reason`) | It could not be processed (`handler-error`, `not-committed`, `room-not-found` ...). Nothing changed. |
-| `OutcomeUnknownException` (`commandId`) | No reply in time, or before the client was closed. The command may or may not have been applied. |
+| `OutcomeUnknownException` (`commandId`, `refusal`) | No reply in time, or before the client was closed; or it was sent more than once, one copy was refused, and no reply said what became of another (that is `refusal`). The command may or may not have been applied. |
 | `NotConnectedException` | Not sent: there is no connection right now, or, for `send()`, the room has not been joined again yet. |
 | `NotSentException` | Not sent, and trying again would not help at once: the server takes no message at `commandQos`, 1,000 requests are waiting for a reply already, or 1,000 messages for a slow network. Nothing changed. |
 | `RoomClosedException` (`reason`) | The room is closed for this client. |

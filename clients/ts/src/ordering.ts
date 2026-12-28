@@ -100,9 +100,12 @@ export class OrderingEngine {
     return this.hasBaseline;
   }
 
-  /** Call when a snapshot should have arrived (after a successful join) but may have been lost. */
-  expectBaseline(now: number): void {
-    if (!this.hasBaseline) this.waitingSince ??= now;
+  /**
+   * Call when a snapshot should have arrived (after a successful join) but may have been lost. `ri` is the incarnation
+   * the server says the client is in now, if it named one: a client that follows another one has no baseline of it yet.
+   */
+  expectBaseline(now: number, ri?: string): void {
+    if (!this.hasBaseline || (ri !== undefined && ri !== this.ri)) this.waitingSince ??= now;
   }
 
   receiveSnapshot(snapshot: SnapshotEnvelope, now: number): OrderingAction[] {
@@ -191,14 +194,19 @@ export class OrderingEngine {
    * The server answered a sync with "resynced": just before, it sent a snapshot of the stream that is current, and the
    * reply says which one (`sent`). If that very snapshot was refused because it belongs to a stream the client had
    * left, the client was wrong about which of the two streams is over (it had followed a late snapshot of an epoch it
-   * had never seen), and the snapshot is applied after all.
+   * had never seen), and the snapshot is applied after all. A snapshot of an incarnation the client does not follow yet
+   * was lost: the client asks for it again soon.
    */
   confirmResynced(sent: SentSnapshot, now: number): OrderingAction[] {
     // That a refused snapshot arrived after the sync was sent does not make it the answer: the answer can be lost, and
     // a late snapshot of the stream that really is over can arrive in its place. So it has to be the snapshot the reply
     // names, and a reply that names none (an older server) overrides nothing. Only the last snapshot to arrive is kept.
     const refused = this.refused;
-    if (!refused || refused.ri !== sent.ri || refused.se !== sent.se || refused.at !== sent.at) return [];
+    if (!refused || refused.ri !== sent.ri || refused.se !== sent.se || refused.at !== sent.at) {
+      this.expectBaseline(now, sent.ri);
+      return [];
+    }
+
     if (this.couldHideKeptEvents(refused)) {
       // The sync named no place, since the client has seen no kept event. The next one does, and tick sends it.
       this.held = refused;

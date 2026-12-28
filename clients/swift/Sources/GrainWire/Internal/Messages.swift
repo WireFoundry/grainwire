@@ -97,6 +97,9 @@ struct ReplyMessage: Sendable {
     /// With `events`: the history position to ask before for the page that precedes this one. Nil when there is none.
     var next: Int?
 
+    /// True when the gateway did nothing because a limit on this connection was reached, which passes.
+    var isPassingLimit: Bool { status == .rejected && (code == "rate-limited" || code == "too-many-requests") }
+
     /// The value of a successful reply, or the error another one stands for.
     var result: Result<RawJSON, any Error> {
         switch status {

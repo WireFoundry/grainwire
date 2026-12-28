@@ -66,6 +66,8 @@ pub(crate) struct PendingRequest {
     pub(crate) purpose: Purpose,
     /// The key of the room it is for.
     pub(crate) key: Arc<str>,
+    /// The incarnation of the room it is meant for, when it names one.
+    pub(crate) ri: Option<String>,
     pub(crate) topic: String,
     pub(crate) payload: Bytes,
     pub(crate) deadline: Duration,
@@ -75,4 +77,19 @@ pub(crate) struct PendingRequest {
     /// The number of the connection the request was last sent on. There is none when it was not sent, or when the gateway said
     /// that it did nothing with it: it is then to be sent as soon as its room is joined.
     pub(crate) sent_on: Option<u64>,
+    /// How many copies were handed to a connection and may have run, or may run yet: all but those the server said it changed
+    /// nothing with.
+    pub(crate) copies: usize,
+    /// How many copies may still be answered: those sent on the current connection that have no reply yet.
+    pub(crate) awaited: usize,
+    /// The last refusal of a copy of a command, while another copy may have run.
+    pub(crate) refusal: Option<ReplyMessage>,
+}
+
+impl PendingRequest {
+    /// True for a command that is not sent again for now: one copy was refused, and the reply to another, which may still run,
+    /// is on its way. One more copy would only put off the moment at which all of them are answered.
+    pub(crate) fn is_held(&self) -> bool {
+        self.refusal.is_some() && self.awaited > 0
+    }
 }

@@ -94,7 +94,7 @@ void run(Json trace) {
       case {'inSync': true}:
         return engine.confirmInSync(ms);
       case {'joined': true}:
-        engine.expectBaseline(ms);
+        engine.expectBaseline(step['ri'] as String?, ms);
         return const [];
       default:
         ticked = ms;

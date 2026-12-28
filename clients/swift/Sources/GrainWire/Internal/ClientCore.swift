@@ -122,7 +122,7 @@ actor ClientCore {
     // MARK: - Requests
 
     /// Sends a request, and calls `done` once when it is over; that can be before this returns. A command is held back until its
-    /// room is joined.
+    /// room is joined. For `refused`, see `PendingRequest`.
     @discardableResult
     func request(
         _ kind: PendingRequest.Kind,
@@ -130,6 +130,7 @@ actor ClientCore {
         path: String,
         body: JSONBody = JSONBody(),
         timeout: Int,
+        refused: ((ReplyMessage) -> Void)? = nil,
         done: @escaping (Result<ReplyMessage, any Error>) -> Void
     ) -> PendingRequest {
         let cmd = newID()
@@ -138,7 +139,7 @@ actor ClientCore {
         requestCount += 1
         let request = PendingRequest(
             cmd: cmd, order: requestCount, kind: kind, room: room, topic: "rooms/\(room)/\(path)", payload: body.data,
-            deadline: now + timeout, lastSentAt: now, done: done)
+            deadline: now + timeout, lastSentAt: now, refused: refused, done: done)
         if !isConnected, kind != .join {
             done(.failure(GrainWireError.notConnected))
             return request
@@ -159,7 +160,9 @@ actor ClientCore {
 
     /// Stops waiting for a request, which may have reached the server.
     func abandon(_ request: PendingRequest) {
-        finish(request, .failure(GrainWireError.outcomeUnknown(commandID: request.cmd)))
+        var refusal: GrainWireError?
+        if case .failure(let error as GrainWireError) = request.refusal?.result { refusal = error }
+        finish(request, .failure(GrainWireError.outcomeUnknown(commandID: request.cmd, refusal: refusal)))
     }
 
     func finish(_ request: PendingRequest, _ result: Result<ReplyMessage, any Error>) {
@@ -201,7 +204,7 @@ actor ClientCore {
     func sendWaitingCommands(of room: String? = nil) {
         guard isConnected else { return }
         for request in pendingInOrder where request.kind == .command && request.sentOn != connection?.id {
-            if room == nil || request.room == room, !waitsForRoom(request) { publish(request) }
+            if room == nil || request.room == room, !waits(request) { publish(request) }
         }
     }
 
@@ -211,6 +214,9 @@ actor ClientCore {
     func waitsForRoom(_ request: PendingRequest) -> Bool {
         request.kind == .command && rooms[request.room]?.takesCommands == false
     }
+
+    /// True for a request that is not sent again for now, however long ago it was sent last.
+    private func waits(_ request: PendingRequest) -> Bool { request.isHeld || waitsForRoom(request) }
 
     func publish(_ request: PendingRequest) {
         guard isConnected else { return }  // it stays pending and is sent after the reconnect
@@ -225,6 +231,8 @@ actor ClientCore {
             wake(by: request.lastSentAt + settings.retryInterval)
             if publish(request.topic, request.payload, request.kind, patience: .milliseconds(request.deadline - now)) {
                 request.mayHaveArrived = true
+                request.copies += 1
+                request.awaited += 1
                 request.sentOn = connection?.id
                 return
             }
@@ -259,20 +267,47 @@ actor ClientCore {
 
     private func receive(_ reply: ReplyMessage) {
         guard let cmd = reply.cmd, let request = pending[cmd] else { return }
-        if reply.status == .error, request.kind == .command {
-            // The room could not be reached: the outcome is unknown, so keep the request and let it be sent again.
-            if reply.code == "unavailable" { return }
+        if reply.status == .ok { return finish(request, .success(reply)) }
 
-            // This gateway does not know the connection is in the room (it reconnected elsewhere): join again, then send it
-            // again. If the join fails for now, the room tries again later and sends its commands once it is back.
-            if reply.code == "not-joined", let room = rooms[request.room] {
-                request.sentOn = nil
-                notJoined(room)
-                return
-            }
+        // A reply does not say which copy it answers, so what counts is how many copies are left that may have run.
+        request.awaited -= 1
+        let isCommandError = reply.status == .error && request.kind == .command
+        // The room could not be reached. This copy may have run or may run yet, so the request is sent again.
+        if isCommandError, reply.code == "unavailable" { return sendAgainLater(request) }
+        request.copies -= 1
+
+        // This gateway does not know the connection is in the room (it reconnected elsewhere): join again, then send it again.
+        // If the join fails for now, the room tries again later and sends its commands once it is back.
+        if isCommandError, reply.code == "not-joined", let room = rooms[request.room] {
+            request.sentOn = nil
+            finishIfRefused(request)
+            return notJoined(room)
         }
 
-        finish(request, .success(reply))
+        // Nothing was done with this copy. An earlier one may have arrived, so this is no answer to the request: it is sent
+        // again until its time is up.
+        if reply.isPassingLimit, request.copies > 0 || request.refusal != nil {
+            finishIfRefused(request)
+            return sendAgainLater(request)
+        }
+
+        // Another copy may be running still, a save that takes longer than the retry interval say, and only a command that
+        // succeeded is remembered: the refusal of one copy says nothing of the others.
+        guard let refused = request.refused else { return finish(request, .success(reply)) }
+        request.refusal = reply
+        refused(reply)
+        finishIfRefused(request)
+        if request.awaited <= 0 { abandon(request) }
+    }
+
+    /// Sets the timer, which leaves out what is held (see `PendingRequest`): this may be so no longer.
+    private func sendAgainLater(_ request: PendingRequest) {
+        wake(by: request.lastSentAt + settings.retryInterval)
+    }
+
+    /// Ends a command once every copy of it has been refused: only then is it certain that nothing changed.
+    private func finishIfRefused(_ request: PendingRequest) {
+        if let refusal = request.refusal, request.copies <= 0 { finish(request, .success(refusal)) }
     }
 
     // MARK: - Time
@@ -324,7 +359,7 @@ actor ClientCore {
     private func tick(_ now: Int) {
         expire(now)
         for request in pendingInOrder {
-            if isConnected, now >= request.lastSentAt + settings.retryInterval, !waitsForRoom(request) { publish(request) }
+            if isConnected, now >= request.lastSentAt + settings.retryInterval, !waits(request) { publish(request) }
         }
 
         for room in Array(rooms.values) { tick(room, now) }
@@ -338,7 +373,7 @@ actor ClientCore {
 
         for request in pending.values {
             consider(request.deadline)
-            if isConnected, !waitsForRoom(request) { consider(request.lastSentAt + settings.retryInterval) }
+            if isConnected, !waits(request) { consider(request.lastSentAt + settings.retryInterval) }
         }
         for room in rooms.values { consider(nextDeadline(of: room)) }
         return next
@@ -365,6 +400,9 @@ final class PendingRequest {
     let payload: Data
     let deadline: Int
     var lastSentAt: Int
+    /// For a command, which can change the room: called with every refusal, at once, also while another copy may still run. Nil
+    /// for a request whose first refusal is its answer.
+    let refused: ((ReplyMessage) -> Void)?
     /// Called once: with the reply, whatever its status, or with why there is none.
     let done: (Result<ReplyMessage, any Error>) -> Void
 
@@ -375,9 +413,23 @@ final class PendingRequest {
     /// nothing with it: it is then to be sent as soon as its room is joined.
     var sentOn: Int?
 
+    /// How many copies were handed to a connection and may have run, or may run yet: all but those the server said it changed
+    /// nothing with.
+    var copies = 0
+
+    /// How many copies may still be answered: those sent on the current connection that have no reply yet.
+    var awaited = 0
+
+    /// The last refusal of a copy of a command, while another copy may have run.
+    var refusal: ReplyMessage?
+
+    /// True for a command that is not sent again for now: one copy was refused, and the reply to another, which may still run, is
+    /// on its way. One more copy would only put off the moment at which all of them are answered.
+    var isHeld: Bool { refusal != nil && awaited > 0 }
+
     init(
         cmd: String, order: Int, kind: Kind, room: String, topic: String, payload: Data, deadline: Int, lastSentAt: Int,
-        done: @escaping (Result<ReplyMessage, any Error>) -> Void
+        refused: ((ReplyMessage) -> Void)?, done: @escaping (Result<ReplyMessage, any Error>) -> Void
     ) {
         self.cmd = cmd
         self.order = order
@@ -387,6 +439,7 @@ final class PendingRequest {
         self.payload = payload
         self.deadline = deadline
         self.lastSentAt = lastSentAt
+        self.refused = refused
         self.done = done
     }
 }

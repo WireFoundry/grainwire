@@ -1130,7 +1130,9 @@ def unknown_after(work: asyncio.Task[Any], command: Published) -> str:
 
 
 @refusals
-async def test_a_command_that_was_sent_once_and_is_refused_changed_nothing(gateway: ScriptedGateway, code: str) -> None:
+async def test_C44_a_command_that_was_sent_once_and_is_refused_changed_nothing(
+    gateway: ScriptedGateway, code: str
+) -> None:
     _, room = await gateway.joined()
     adding = await gateway.start(room.request("add"))
     await gateway.reply(await gateway.until_sent("cmd/add", 1), refusal(code))
@@ -1138,7 +1140,7 @@ async def test_a_command_that_was_sent_once_and_is_refused_changed_nothing(gatew
 
 
 @refusals
-async def test_a_command_succeeds_when_one_copy_is_refused_and_the_other_runs(
+async def test_C44_a_command_succeeds_when_one_copy_is_refused_and_the_other_runs(
     gateway: ScriptedGateway, code: str
 ) -> None:
     _, room = await gateway.joined()
@@ -1159,7 +1161,9 @@ async def test_a_command_succeeds_when_one_copy_is_refused_and_the_other_runs(
 
 
 @refusals
-async def test_a_command_of_which_every_copy_is_refused_changed_nothing(gateway: ScriptedGateway, code: str) -> None:
+async def test_C44_a_command_of_which_every_copy_is_refused_changed_nothing(
+    gateway: ScriptedGateway, code: str
+) -> None:
     _, room = await gateway.joined()
     adding = await gateway.start(room.request("add"))
     second = await gateway.until_sent("cmd/add", 2)
@@ -1170,7 +1174,7 @@ async def test_a_command_of_which_every_copy_is_refused_changed_nothing(gateway:
 
 
 @refusals
-async def test_a_command_has_an_unknown_outcome_when_one_copy_is_refused_and_the_other_gets_no_reply(
+async def test_C44_a_command_has_an_unknown_outcome_when_one_copy_is_refused_and_the_other_gets_no_reply(
     gateway: ScriptedGateway, code: str
 ) -> None:
     _, room = await gateway.joined()
@@ -1184,7 +1188,7 @@ async def test_a_command_has_an_unknown_outcome_when_one_copy_is_refused_and_the
 
 
 @refusals
-async def test_a_command_has_an_unknown_outcome_at_once_when_no_other_copy_can_be_answered_any_more(
+async def test_C44_a_command_has_an_unknown_outcome_at_once_when_no_other_copy_can_be_answered_any_more(
     gateway: ScriptedGateway, code: str
 ) -> None:
     _, room = await gateway.joined()
@@ -1232,7 +1236,7 @@ async def test_a_command_is_sent_again_when_one_copy_is_refused_and_the_room_can
 
 
 @pytest.mark.parametrize("code", ["not-joined", "rate-limited", "too-many-requests"])
-async def test_a_command_changed_nothing_when_one_copy_is_refused_and_the_gateway_did_nothing_with_the_other(
+async def test_C44_a_command_changed_nothing_when_one_copy_is_refused_and_the_gateway_did_nothing_with_the_other(
     gateway: ScriptedGateway, code: str
 ) -> None:
     _, room = await gateway.joined()
@@ -1281,7 +1285,7 @@ async def test_a_page_of_history_that_is_refused_says_why_however_often_it_was_a
 
 @pytest.mark.parametrize("is_lost", [True, False], ids=["the snapshot is lost", "the snapshot arrives"])
 @pytest.mark.parametrize("may_have_run", [True, False])
-async def test_a_stale_command_does_not_end_the_room_that_was_created_in_place_of_its_own(
+async def test_C45_a_stale_command_does_not_end_the_room_that_was_created_in_place_of_its_own(
     gateway: ScriptedGateway, may_have_run: bool, is_lost: bool
 ) -> None:
     _, room = await gateway.joined()
@@ -1337,7 +1341,9 @@ async def test_a_stale_command_does_not_end_the_room_that_was_created_in_place_o
     assert room.closed_reason is ClosedReason.LOST
 
 
-async def test_a_sync_whose_snapshot_is_lost_tells_that_the_room_was_created_again(gateway: ScriptedGateway) -> None:
+async def test_C45_a_sync_whose_snapshot_is_lost_tells_that_the_room_was_created_again(
+    gateway: ScriptedGateway,
+) -> None:
     _, room = await gateway.joined()
     seen = watch(room)
     syncing = await gateway.start(room.sync())
@@ -1360,7 +1366,7 @@ limits = pytest.mark.parametrize("code", ["rate-limited", "too-many-requests"])
 
 
 @limits
-async def test_a_command_that_may_have_run_is_sent_again_after_a_limit_was_hit(
+async def test_C46_a_command_that_may_have_run_is_sent_again_after_a_limit_was_hit(
     gateway: ScriptedGateway, code: str
 ) -> None:
     _, room = await gateway.joined()
@@ -1382,7 +1388,7 @@ async def test_a_command_that_may_have_run_is_sent_again_after_a_limit_was_hit(
 
 
 @limits
-async def test_a_command_that_was_sent_once_fails_at_once_when_a_limit_was_hit(
+async def test_C46_a_command_that_was_sent_once_fails_at_once_when_a_limit_was_hit(
     gateway: ScriptedGateway, code: str
 ) -> None:
     _, room = await gateway.joined()
@@ -1393,7 +1399,7 @@ async def test_a_command_that_was_sent_once_fails_at_once_when_a_limit_was_hit(
 
 
 @limits
-async def test_a_join_that_may_have_been_accepted_is_sent_again_after_a_limit_was_hit(
+async def test_C46_a_join_that_may_have_been_accepted_is_sent_again_after_a_limit_was_hit(
     gateway: ScriptedGateway, code: str
 ) -> None:
     client = await gateway.connected()
@@ -1407,7 +1413,9 @@ async def test_a_join_that_may_have_been_accepted_is_sent_again_after_a_limit_wa
 
 
 @limits
-async def test_a_room_is_joined_again_later_when_its_rejoin_hits_a_limit(gateway: ScriptedGateway, code: str) -> None:
+async def test_C46_a_room_is_joined_again_later_when_its_rejoin_hits_a_limit(
+    gateway: ScriptedGateway, code: str
+) -> None:
     _, room = await gateway.joined(snapshot(h=4))
     await gateway.reconnected()
     second = await gateway.until_sent("sys/join", 2)

@@ -152,9 +152,11 @@ impl OrderingEngine {
         self.not_given_from = Some(self.not_given_from.map_or(start, |from| from.min(start)));
     }
 
-    /// For when a snapshot should have arrived (after a successful join) but may have been lost.
-    pub(crate) fn expect_baseline(&mut self, now: Duration) {
-        if !self.is_ready() {
+    /// For when a snapshot should have arrived (after a successful join) but may have been lost. `ri` is the incarnation the
+    /// server says the client is in now, or empty when it named none: a client that follows another one has no baseline of it
+    /// yet.
+    pub(crate) fn expect_baseline(&mut self, now: Duration, ri: &str) {
+        if self.incarnation().is_none_or(|current| !ri.is_empty() && current != ri) {
             self.wait(now);
         }
     }
@@ -246,13 +248,14 @@ impl OrderingEngine {
     ///
     /// If that very snapshot was refused because it belongs to a stream the client had left, the client was wrong about which
     /// of the two streams is over (it had followed a late snapshot of an epoch it had never seen), and the snapshot is applied
-    /// after all.
+    /// after all. A snapshot of an incarnation the client does not follow yet was lost: the client asks for it again soon.
     pub(crate) fn confirm_resynced(&mut self, current: &Stream, at: Option<u64>, now: Duration) -> Vec<Action> {
         // That a refused snapshot arrived after the sync was sent does not make it the answer: the answer can be lost, and a
         // late snapshot of the stream that really is over can arrive in its place. So it has to be the snapshot the reply
         // names, and a reply that names none (an older server) overrides nothing. Only the last snapshot to arrive is kept.
         let is_the_answer = |refused: &mut Arc<SnapshotMessage>| refused.stream == *current && Some(refused.at) == at;
         let Some(refused) = self.refused.take_if(is_the_answer) else {
+            self.expect_baseline(now, &current.ri);
             return Vec::new();
         };
         if self.could_hide_kept_events(&refused) {

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.0-preview.3
+
+- `GrainWire.Client`, `@grainwire/client` and the clients for Dart, Kotlin, Swift, Go and Rust
+  ([#103](https://github.com/WireFoundry/grainwire/issues/103)). The client for Python had the same three faults, which are
+  fixed there since 0.1.0-preview.2.
+  - Fixed: a command that had run, or was still running, could be reported as one that changed nothing. A client sends a
+    command again while no reply comes. When one copy was refused, because the player had been put out of the room meanwhile,
+    say, or because its save failed, that said nothing of the other copies. The client now waits for their replies: a success
+    counts, and the refusal is reported once every copy was refused. Everything else is an unknown outcome, with the refusal
+    beside it: the `InnerException` of `OutcomeUnknownException` in .NET, the `cause` of `OutcomeUnknownError` in TypeScript.
+    An app that took a refusal to mean that nothing had changed can rely on that now.
+  - Fixed: a room that was closed and created again while the client was away ended as `Lost` right after the client had
+    joined the new one, when a command for the old one still waited for its reply. When the first snapshot of the new room is
+    lost, the client asks for it within a second instead of at the next check, up to 15 seconds later.
+  - Fixed: `rate-limited` and `too-many-requests`, limits that pass, ended a room that was being joined again, and failed a
+    command that may have run. The room is joined a little later now, and the command is sent again until its time is up.
+
 ## 0.1.0-preview.2
 
 A room can now tell server code what has changed. Of the packages released here, only the code of

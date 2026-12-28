@@ -312,6 +312,7 @@ impl Core {
     ) {
         let now = self.now();
         let cmd = new_id();
+        let ri = body.ri.clone();
         let payload = RequestBody { cmd: &cmd, ..body }.write();
         let topic = format!("rooms/{key}/{path}");
         let is_command = purpose.is_command();
@@ -333,12 +334,16 @@ impl Core {
             cmd: cmd.clone(),
             purpose,
             key: key.clone(),
+            ri,
             topic,
             payload,
             deadline,
             last_sent_at: now,
             may_have_arrived: false,
             sent_on: None,
+            copies: 0,
+            awaited: 0,
+            refusal: None,
         };
         let waits_for_room = self.waits_for_room(&request);
         self.pending_commands += usize::from(is_command);
@@ -355,7 +360,8 @@ impl Core {
     fn abandon(&mut self, number: u64) {
         if let Some(request) = self.pending.get(&number) {
             let command_id = request.cmd.clone();
-            self.finish(number, Err(Error::OutcomeUnknown { command_id }));
+            let refusal = request.refusal.as_ref().and_then(ReplyMessage::error).map(Box::new);
+            self.finish(number, Err(Error::OutcomeUnknown { command_id, refusal }));
         }
     }
 
@@ -383,9 +389,8 @@ impl Core {
             Purpose::Leave(None) => {}
             // Whatever the outcome: the connection may be gone, and the seat goes with the grace period then.
             Purpose::Leave(Some(call)) => self.answer(call, ()),
-            Purpose::Command(id, call) => {
-                let result = self.command_result(id, outcome).map(|reply| reply.data);
-                self.answer(call, result);
+            Purpose::Command(_, call) => {
+                self.answer(call, outcome.and_then(ReplyMessage::accepted).map(|reply| reply.data));
             }
             Purpose::Page(id, call) => self.page_answered(id, call, outcome),
         }
@@ -427,7 +432,7 @@ impl Core {
             request.purpose.is_command()
                 && key.is_none_or(|key| *request.key == *key)
                 && request.sent_on != Some(self.connection_id)
-                && !self.waits_for_room(request)
+                && !self.waits(request)
         };
         for number in self.numbers_of(is_asked) {
             self.publish(number);
@@ -439,6 +444,11 @@ impl Core {
     /// room to wait for and is sent, so that its own reply can still arrive.
     fn waits_for_room(&self, request: &PendingRequest) -> bool {
         request.purpose.is_command() && self.room_of(&request.key).is_some_and(|(_, room)| !room.takes_commands())
+    }
+
+    /// True for a request that is not to be sent again just now.
+    fn waits(&self, request: &PendingRequest) -> bool {
+        request.is_held() || self.waits_for_room(request)
     }
 
     /// The room the client follows under a key.
@@ -474,6 +484,8 @@ impl Core {
                 if let Some(request) = self.pending.get_mut(&number) {
                     request.may_have_arrived = true;
                     request.sent_on = Some(self.connection_id);
+                    request.copies += 1;
+                    request.awaited += 1;
                 }
                 return;
             }
@@ -519,22 +531,71 @@ impl Core {
 
     fn receive_reply(&mut self, reply: ReplyMessage) {
         let Some(&number) = self.by_command.get(&reply.cmd) else { return };
+        if reply.status == Status::Ok {
+            self.finish(number, Ok(reply));
+            return;
+        }
         let Some(request) = self.pending.get_mut(&number) else { return };
-        if reply.status == Status::Error && request.purpose.is_command() {
-            // The room could not be reached: the outcome is unknown, so keep the request and let it be sent again.
-            if reply.code() == "unavailable" {
-                return;
-            }
 
+        // A reply does not say which copy it answers, so what counts is how many copies are left that may have run.
+        request.awaited = request.awaited.saturating_sub(1);
+        let is_command_error = reply.status == Status::Error && request.purpose.is_command();
+        // The room could not be reached. This copy may have run or may run yet, so the request is sent again.
+        if is_command_error && reply.code() == "unavailable" {
+            self.send_again_later(number);
+            return;
+        }
+        request.copies = request.copies.saturating_sub(1);
+
+        let room = self.by_key.get(&request.key).copied();
+        if let (true, Some(id)) = (is_command_error && reply.code() == "not-joined", room) {
             // This gateway does not know the connection is in the room (it reconnected elsewhere): join again, then send it
             // again. If the join fails for now, the room tries again later and sends its commands once it is back.
-            if let (true, Some(&id)) = (reply.code() == "not-joined", self.by_key.get(&request.key)) {
-                request.sent_on = None;
-                self.not_joined(id);
-                return;
+            request.sent_on = None;
+            self.finish_if_refused(number);
+            self.not_joined(id);
+        } else if reply.is_passing_limit() && (request.copies > 0 || request.refusal.is_some()) {
+            // Nothing was done with this copy. An earlier one may have arrived, so this is no answer to the request: it is sent
+            // again until its time is up.
+            self.finish_if_refused(number);
+            self.send_again_later(number);
+        } else if let Purpose::Command(id, _) = request.purpose {
+            // Another copy may be running still, a save that takes longer than the retry interval say, and only a command that
+            // succeeded is remembered: the refusal of one copy says nothing of the others.
+            let ri = request.ri.clone();
+            let is_last = request.awaited == 0;
+            self.end_if_gone(id, ri.as_deref(), &reply);
+            if let Some(request) = self.pending.get_mut(&number) {
+                request.refusal = Some(reply);
             }
+            self.finish_if_refused(number);
+            if is_last {
+                self.abandon(number);
+            }
+        } else {
+            // It changes nothing in the room, so that its first refusal is its answer.
+            if let Purpose::Page(id, _) = request.purpose {
+                let ri = request.ri.clone();
+                self.end_if_gone(id, ri.as_deref(), &reply);
+            }
+            self.finish(number, Ok(reply));
         }
-        self.finish(number, Ok(reply));
+    }
+
+    /// Sets the alarm, which leaves out what is held (see `PendingRequest::is_held`): this may be so no longer.
+    fn send_again_later(&mut self, number: u64) {
+        if let Some(request) = self.pending.get(&number) {
+            self.wake(request.last_sent_at + self.options.retry_interval);
+        }
+    }
+
+    /// Ends a command once every copy of it has been refused: only then is it certain that nothing changed.
+    fn finish_if_refused(&mut self, number: u64) {
+        let is_refused = |request: &&mut PendingRequest| request.copies == 0;
+        let refusal = self.pending.get_mut(&number).filter(is_refused).and_then(|request| request.refusal.take());
+        if let Some(refusal) = refusal {
+            self.finish(number, Ok(refusal));
+        }
     }
 
     // Time
@@ -629,9 +690,8 @@ impl Core {
         self.expire(now);
         if self.is_connected() {
             let retry_interval = self.options.retry_interval;
-            let is_due = |request: &PendingRequest| {
-                now >= request.last_sent_at + retry_interval && !self.waits_for_room(request)
-            };
+            let is_due =
+                |request: &PendingRequest| now >= request.last_sent_at + retry_interval && !self.waits(request);
             for number in self.numbers_of(is_due) {
                 self.publish(number);
             }
@@ -643,7 +703,7 @@ impl Core {
 
     fn next_deadline(&self) -> Option<Duration> {
         let requests = self.pending.values().flat_map(|request| {
-            let is_sent_again = self.is_connected() && !self.waits_for_room(request);
+            let is_sent_again = self.is_connected() && !self.waits(request);
             [Some(request.deadline), is_sent_again.then(|| request.last_sent_at + self.options.retry_interval)]
         });
         let is_connected = self.is_connected();
@@ -778,6 +838,10 @@ impl Core {
 
         // The back-off is not started again here: this connection has not shown yet that it lasts.
         self.connected_at = self.now();
+        // A reply goes to the connection its request came on, so none comes any more for what was sent before.
+        for request in self.pending.values_mut() {
+            request.awaited = 0;
+        }
         // From the first connection that offers it, the channel is one of the rooms the client follows.
         if self.user_channel_offered {
             self.by_key.insert(Arc::from(USER_CHANNEL_KEY), self.user_room);

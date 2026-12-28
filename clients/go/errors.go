@@ -38,14 +38,18 @@ func (e *RoomError) Error() string {
 	return "grainwire: " + describe(e.Code, e.Reason)
 }
 
-// OutcomeUnknownError means that no reply arrived in time, or before the caller's context ended or the client was closed. The
-// command may or may not have been applied: this is not a rejection. The room's next snapshot or events will show what
-// happened.
+// OutcomeUnknownError means that no reply arrived in time, or before the caller's context ended or the client was closed. Or
+// the command was sent more than once and the server refused one copy, and no reply said what became of another. The command
+// may or may not have been applied: this is not a rejection. The room's next snapshot or events will show what happened.
 //
 // When it was the context that ended, it wraps the context's error.
 type OutcomeUnknownError struct {
 	// CommandID is the id of the command. The server's logs name it.
 	CommandID string
+
+	// Refusal is what one copy of the command was refused with, a [*RejectedError] or a [*RoomError], or nil when none was. It
+	// is not wrapped, so that nobody takes this error for one of those: they mean that nothing changed.
+	Refusal error
 
 	cause error
 }
@@ -53,6 +57,9 @@ type OutcomeUnknownError struct {
 func (e *OutcomeUnknownError) Error() string {
 	if e.cause != nil {
 		return fmt.Sprintf("grainwire: the outcome of the request is unknown: %v", e.cause)
+	}
+	if e.Refusal != nil {
+		return "grainwire: the outcome of the request is unknown: only some of its copies were refused"
 	}
 	return "grainwire: the outcome of the request is unknown: no reply arrived"
 }

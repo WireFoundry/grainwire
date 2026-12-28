@@ -329,6 +329,83 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
         Assert.Equal(3, await room.RequestAsync<int>("add", new { Amount = 0 }));
     }
 
+    [Theory]
+    [InlineData("kicked")]
+    [InlineData("closed")]
+    [InlineData("created again")]
+    [InlineData("created again, first snapshot lost")]
+    public async Task C44_Reports_an_unknown_outcome_when_a_command_ran_and_only_its_second_copy_was_refused(string what)
+    {
+        string id = NewId();
+        bool isKicked = what == "kicked";
+        bool isThere = what.StartsWith("created again", StringComparison.Ordinal);
+        GrainWireClient alice = await Open("alice");
+
+        // The command is sent again after the reconnect and not before: the reconnect waits for the test, and the retry
+        // interval is longer than the test.
+        int tokens = 0;
+        TaskCompletionSource mayReconnect = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        GrainWireClient bob = await Open("bob", options =>
+        {
+            options.RetryInterval = TimeSpan.FromMinutes(1);
+            options.ConnectTimeout = TimeSpan.FromMinutes(1);
+            options.AccessTokenProvider = async cancellationToken =>
+            {
+                if (Interlocked.Increment(ref tokens) > 1)
+                {
+                    await mayReconnect.Task.WaitAsync(cancellationToken);
+                }
+
+                return "any";
+            };
+        });
+        Room<CounterView> aliceRoom = await alice.JoinAsync<CounterView>("counter", id, new JoinOptions { Create = true });
+        Room<CounterView> bobRoom = await bob.JoinAsync<CounterView>("counter", id);
+        Seen aliceSees = Seen.Watch(aliceRoom);
+
+        // The command runs, and its reply is lost.
+        server.Drop(bob.ClientId, "$reply", 1);
+        Task<int> adding = bobRoom.RequestAsync<int>("add", new { Amount = 5 });
+        await Until(() => aliceSees.Values.LastOrDefault() == 5, "the command to run");
+        if (isKicked)
+        {
+            await aliceRoom.RequestAsync("kick", new { Player = "bob" });
+            await Until(() => bobRoom.IsClosed, "bob is told");
+        }
+
+        await server.Disconnect(bob.ClientId);
+        await Until(() => bob.State == ConnectionState.Reconnecting, "bob notices the drop");
+        if (!isKicked)
+        {
+            await aliceRoom.RequestAsync("close");
+            await Until(() => aliceRoom.IsClosed, "alice is told"); // until then, joining gives her the old room
+        }
+
+        if (isThere)
+        {
+            await alice.JoinAsync<CounterView>("counter", id, new JoinOptions { Create = true, Options = new { Start = 100 } });
+        }
+
+        if (what.EndsWith("lost", StringComparison.Ordinal))
+        {
+            server.Drop(bob.ClientId, "$snapshot", 2); // the user channel has a snapshot of its own
+        }
+
+        Assert.False(adding.IsCompleted);
+        mayReconnect.SetResult();
+        OutcomeUnknownException unknown = await Assert.ThrowsAsync<OutcomeUnknownException>(() => adding.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(isThere ? "stale-room" : "not-joined", Assert.IsType<RoomException>(unknown.InnerException).Code);
+        Assert.Equal(!isThere, bobRoom.IsClosed);
+        if (!isThere)
+        {
+            return;
+        }
+
+        // The command did not run in the room that has taken the other's place, and bob follows that one.
+        await Until(() => bobRoom.View?.Value == 100, "bob has the state of the new room");
+        Assert.Equal(101, await bobRoom.RequestAsync<int>("add", new { Amount = 1 }));
+    }
+
     [Fact]
     public async Task C11_Fails_fast_instead_of_queueing_while_there_is_no_connection()
     {

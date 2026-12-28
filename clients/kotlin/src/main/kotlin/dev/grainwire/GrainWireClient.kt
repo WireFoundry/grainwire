@@ -305,13 +305,17 @@ public class GrainWireClient internal constructor(
         }
     }
 
-    /** Sends a request, and calls [done] once when it is over; that can be before this returns. */
+    /**
+     * Sends a request, and calls [done] once when it is over; that can be before this returns. For [refused], see
+     * [PendingRequest.refused].
+     */
     internal fun request(
         kind: RequestKind,
         roomKey: String,
         path: String,
         body: JsonObjectBuilder.() -> Unit,
         timeout: Long,
+        refused: ((ReplyMessage) -> Unit)? = null,
         done: (ReplyMessage?, GrainWireException?) -> Unit,
     ): PendingRequest {
         val cmd = newId()
@@ -320,7 +324,8 @@ public class GrainWireClient internal constructor(
             body()
             put("cmd", cmd)
         }.toString().encodeToByteArray()
-        val request = PendingRequest(cmd, kind, roomKey, "rooms/$roomKey/$path", payload, now + timeout, now, done)
+        val topic = "rooms/$roomKey/$path"
+        val request = PendingRequest(cmd, kind, roomKey, topic, payload, now + timeout, now, done, refused)
         val refusal = when {
             !isConnected && kind != RequestKind.JOIN -> NotConnectedException()
             kind == RequestKind.COMMAND && pendingCommands >= MAX_PENDING ->
@@ -340,8 +345,9 @@ public class GrainWireClient internal constructor(
         return request
     }
 
-    /** Stops waiting for a request, which may have reached the server. */
-    internal fun abandon(request: PendingRequest) = fail(request, OutcomeUnknownException(request.cmd))
+    /** Stops waiting for a request, which may have reached the server. The refusal of one of its copies is the cause. */
+    internal fun abandon(request: PendingRequest) =
+        fail(request, OutcomeUnknownException(request.cmd, request.refusal?.result()?.exceptionOrNull()))
 
     /** Fire and forget. */
     internal fun send(room: Room, path: String, body: JsonObjectBuilder.() -> Unit) {
@@ -366,7 +372,7 @@ public class GrainWireClient internal constructor(
         if (!isConnected) return
         for (request in pending.values.toList()) {
             if (request.kind != RequestKind.COMMAND || request.sentOn === connection) continue
-            if ((roomKey == null || request.roomKey == roomKey) && !waitsForRoom(request)) publish(request)
+            if ((roomKey == null || request.roomKey == roomKey) && !waits(request)) publish(request)
         }
     }
 
@@ -377,6 +383,9 @@ public class GrainWireClient internal constructor(
      */
     private fun waitsForRoom(request: PendingRequest): Boolean =
         request.kind == RequestKind.COMMAND && rooms[request.roomKey]?.takesCommands == false
+
+    /** True for a request that is not to be sent again just now. */
+    private fun waits(request: PendingRequest): Boolean = request.isHeld || waitsForRoom(request)
 
     // ---------------------------------------------------------------- joining
 
@@ -403,7 +412,7 @@ public class GrainWireClient internal constructor(
             val failure = if (reply == null) error else reply.result().exceptionOrNull() as GrainWireException?
             if (operation.over) return@request
             if (failure != null) return@request finishJoin(operation, failure)
-            room.joined()
+            room.joined(reply?.ri)
 
             // The reply and the snapshot can arrive in either order, and the snapshot can be lost. If it is, the room asks
             // for one with a sync (see OrderingEngine.expectBaseline); this waits for whichever arrives.
@@ -540,6 +549,8 @@ public class GrainWireClient internal constructor(
 
         // The back-off is not started again here: this connection has not shown yet that it lasts.
         connectedAt = clock.now()
+        // A reply goes to the connection its request came on, so none comes any more for what was sent before.
+        for (request in pending.values) request.awaited = 0
         // From the first connection that offers it, the channel is one of the rooms the client follows.
         if (userChannelOffered) rooms[userRoom.key] = userRoom
         changeState(ClientState.CONNECTED)
@@ -770,7 +781,7 @@ public class GrainWireClient internal constructor(
     private fun tick(now: Long) {
         expire(now)
         for (request in pending.values.toList()) {
-            if (isConnected && now >= request.lastSentAt + settings.retryInterval && !waitsForRoom(request)) {
+            if (isConnected && now >= request.lastSentAt + settings.retryInterval && !waits(request)) {
                 publish(request)
             }
         }
@@ -786,7 +797,7 @@ public class GrainWireClient internal constructor(
 
         for (request in pending.values) {
             consider(request.deadline)
-            if (isConnected && !waitsForRoom(request)) consider(request.lastSentAt + settings.retryInterval)
+            if (isConnected && !waits(request)) consider(request.lastSentAt + settings.retryInterval)
         }
 
         for (room in rooms.values) consider(room.nextDeadline())
@@ -816,6 +827,8 @@ public class GrainWireClient internal constructor(
         if (notSent == null) {
             connection?.publish(request.topic, request.payload, settings.commandQos)
             request.mayHaveArrived = true
+            request.copies++
+            request.awaited++
             request.sentOn = connection
             wakeBy(request.lastSentAt + settings.retryInterval)
             return
@@ -859,20 +872,53 @@ public class GrainWireClient internal constructor(
 
     private fun receiveReply(reply: ReplyMessage) {
         val request = pending[reply.cmd] ?: return
-        if (reply.status == ReplyMessage.ERROR && request.kind == RequestKind.COMMAND) {
-            // The room could not be reached: the outcome is unknown, so keep the request and let it be sent again.
-            if (reply.code == "unavailable") return
+        if (reply.status == ReplyMessage.OK) return finish(request, reply)
 
+        // A reply does not say which copy it answers, so what counts is how many copies are left that may have run.
+        request.awaited--
+        val isCommandError = reply.status == ReplyMessage.ERROR && request.kind == RequestKind.COMMAND
+        // The room could not be reached. This copy may have run or may run yet, so the request is sent again.
+        if (isCommandError && reply.code == "unavailable") return sendAgainLater(request)
+        request.copies--
+
+        val room = rooms[request.roomKey]
+        val refused = request.refused
+        when {
             // This gateway does not know the connection is in the room (it reconnected elsewhere): join again, then send it
             // again. If the join fails for now, the room tries again later and sends its commands once it is back.
-            val room = rooms[request.roomKey]
-            if (reply.code == "not-joined" && room != null) {
+            isCommandError && reply.code == "not-joined" && room != null -> {
                 request.sentOn = null
+                finishIfRefused(request)
                 room.notJoined()
-                return
+            }
+            // Nothing was done with this copy. An earlier one may have arrived, so this is no answer to the request: it is
+            // sent again until its time is up.
+            reply.isPassingLimit && (request.copies > 0 || request.refusal != null) -> {
+                finishIfRefused(request)
+                sendAgainLater(request)
+            }
+            refused == null -> finish(request, reply)
+            // Another copy may be running still, a save that takes longer than the retry interval say, and only a command
+            // that succeeded is remembered: the refusal of one copy says nothing of the others.
+            else -> {
+                request.refusal = reply
+                refused(reply)
+                finishIfRefused(request)
+                if (request.awaited <= 0) abandon(request)
             }
         }
+    }
 
+    /** Sets the timer, which leaves out what is held (see [PendingRequest.isHeld]): this may be so no longer. */
+    private fun sendAgainLater(request: PendingRequest) = wakeBy(request.lastSentAt + settings.retryInterval)
+
+    /** Ends a command once every copy of it has been refused: only then is it certain that nothing changed. */
+    private fun finishIfRefused(request: PendingRequest) {
+        val refusal = request.refusal
+        if (refusal != null && request.copies <= 0) finish(request, refusal)
+    }
+
+    private fun finish(request: PendingRequest, reply: ReplyMessage) {
         if (forgetRequest(request)) request.done(reply, null)
     }
 

@@ -12,6 +12,8 @@ internal enum class RequestKind { JOIN, SYNC, LEAVE, COMMAND }
  * A request that waits for its reply.
  *
  * @property done Called once: with the reply, whatever its status, or with why there is none.
+ * @property refused For a command, which can change the room: called with every refusal, at once, also while another copy may
+ * still run. Null for a request whose first refusal is its answer.
  */
 internal class PendingRequest(
     val cmd: String,
@@ -22,9 +24,28 @@ internal class PendingRequest(
     val deadline: Long,
     var lastSentAt: Long,
     val done: (ReplyMessage?, GrainWireException?) -> Unit,
+    val refused: ((ReplyMessage) -> Unit)? = null,
 ) {
     /** True once the request was handed to a connection: the server may have it, whatever happened to that connection. */
     var mayHaveArrived = false
+
+    /**
+     * How many copies were handed to a connection and may have run, or may run yet: all but those the server said it changed
+     * nothing with.
+     */
+    var copies = 0
+
+    /** How many copies may still be answered: those sent on the current connection that have no reply yet. */
+    var awaited = 0
+
+    /** The last refusal of a copy of a command, while another copy may have run. */
+    var refusal: ReplyMessage? = null
+
+    /**
+     * True for a command that is not sent again for now: one copy was refused, and the reply to another, which may still run,
+     * is on its way. One more copy would only put off the moment at which all of them are answered.
+     */
+    val isHeld: Boolean get() = refusal != null && awaited > 0
 
     /**
      * The connection the request was last sent on. Null when it was not sent, or when the gateway said that it did nothing

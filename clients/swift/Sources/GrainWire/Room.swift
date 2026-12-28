@@ -136,10 +136,10 @@ public struct Room: Sendable {
     ///   - timeout: How long to wait for the reply, 5 minutes at most; ``GrainWireOptions/requestTimeout`` when it is nil.
     ///
     /// Throws ``GrainWireError/rejected(code:reason:)`` when the room refused it, ``GrainWireError/failed(code:reason:)`` when
-    /// it could not be processed, and ``GrainWireError/outcomeUnknown(commandID:)`` when no reply arrived in time, or
-    /// before the client was closed. It is sent again with the same command id until then, so it cannot run twice. Throws
-    /// ``GrainWireError/notConnected``, ``GrainWireError/roomClosed(_:)`` and ``GrainWireError/notSent(_:)`` when it was not
-    /// sent at all.
+    /// it could not be processed, and ``GrainWireError/outcomeUnknown(commandID:refusal:)`` when no reply arrived in time, or
+    /// before the client was closed. It is sent again with the same command id until then, so it cannot run twice. That is
+    /// thrown too when one copy was refused and another may have run. Throws ``GrainWireError/notConnected``,
+    /// ``GrainWireError/roomClosed(_:)`` and ``GrainWireError/notSent(_:)`` when it was not sent at all.
     ///
     /// When the task is cancelled, the client stops waiting; the command may still be applied.
     public func request(_ name: String, _ data: (any Encodable)? = nil, timeout: Duration? = nil) async throws {

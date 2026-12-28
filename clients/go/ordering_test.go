@@ -30,6 +30,7 @@ type trace struct {
 type traceStep struct {
 	Ms       int
 	Joined   bool
+	RI       string
 	Event    *traceMessage
 	Snapshot *traceMessage
 	InSync   bool
@@ -194,7 +195,7 @@ func (r *traceRun) apply(step traceStep) ([]orderingAction, error) {
 	case step.NotGiven != 0:
 		r.engine.historyNotGiven(step.NotGiven)
 	case step.Joined:
-		r.engine.expectBaseline(now)
+		r.engine.expectBaseline(now, step.RI)
 	default:
 		r.ticked = step.Ms
 		return r.tick(step.Ms)

@@ -33,7 +33,9 @@ try {
   are replayed to your `on(...)` handlers before the snapshot, in order, each once. Older ones
   can be read page by page with `room.history()`. See [Kept events](#kept-events).
 - **Safe retries.** A request without a reply is re-sent with the same command id, so it never
-  runs twice. If no reply arrives in time you get `OutcomeUnknownError`, never a false "rejected".
+  runs twice. If no reply arrives in time you get `OutcomeUnknownError`, never a false "rejected". The
+  same when one copy was refused and another may have run, or may run yet: you get the refusal itself
+  only once every copy was refused.
 - **Reconnecting.** With back-off; rooms are re-joined and requests in flight are re-sent.
 - **A channel for each user.** When the server has user channels, `client.user` gets the notices
   server code sends this user, outside any room. See [The user channel](#the-user-channel).
@@ -166,7 +168,7 @@ parameter included.
 |---|---|
 | `RejectedError` (`code`, `reason`) | The room refused the command. Nothing changed. |
 | `RoomError` (`code`, `reason`) | It could not be processed (`handler-error`, `not-committed`, `room-not-found` ...). Nothing changed. |
-| `OutcomeUnknownError` | No reply in time, or before the client was closed. The command may or may not have been applied. |
+| `OutcomeUnknownError` (`commandId`) | No reply in time, or before the client was closed; or it was sent more than once, one copy was refused, and no reply said what became of another (`cause` is that refusal). The command may or may not have been applied. |
 | `NotConnectedError` | Not sent: there is no connection right now, or, for `send()`, the room has not been joined again yet. |
 | `NotSentError` | Not sent, and trying again would not help at once: the server takes no message at the QoS of `commandQos`, or 1,000 messages are waiting for a slow network already. Nothing changed. |
 | `RoomClosedError` | The room is closed for this client. |

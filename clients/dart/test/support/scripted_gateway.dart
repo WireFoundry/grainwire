@@ -16,10 +16,10 @@ typedef Json = Map<String, dynamic>;
 /// The room of most tests here.
 const roomKey = 'counter/r1';
 
-Json snapshotAt(int at, int value, {String se = 'e1'}) => {
+Json snapshotAt(int at, int value, {String se = 'e1', String ri = 'i1'}) => {
   't': r'$snapshot',
   'room': roomKey,
-  'ri': 'i1',
+  'ri': ri,
   'se': se,
   'at': at,
   'd': {'value': value},
@@ -27,10 +27,10 @@ Json snapshotAt(int at, int value, {String se = 'e1'}) => {
   'you': {'player': 'alice', 'status': 'online'},
 };
 
-Json changed(int seq, int value, {String se = 'e1'}) => {
+Json changed(int seq, int value, {String se = 'e1', String ri = 'i1'}) => {
   't': 'changed',
   'room': roomKey,
-  'ri': 'i1',
+  'ri': ri,
   'se': se,
   'seq': seq,
   'd': {'value': value},
@@ -213,8 +213,8 @@ final class ScriptedGateway {
   }
 
   /// A client that has joined the room and has its first snapshot.
-  ({GrainWireClient client, Room room}) joined([Json? first]) {
-    final client = connected();
+  ({GrainWireClient client, Room room}) joined([Json? first, int requestTimeout = 15000]) {
+    final client = connected(requestTimeout: requestTimeout);
     return (client: client, room: join(client, first));
   }
 

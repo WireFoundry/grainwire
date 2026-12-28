@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokio::sync::watch::error::RecvError;
 use tokio::time::{Instant, sleep, timeout};
 
 use super::host::{TestHost, host, until};
@@ -685,6 +686,76 @@ async fn c23_gives_a_new_client_the_notices_kept_while_the_user_had_nothing_open
     assert_eq!(host.notify(&player, "g2", false, 0).await, "Sent");
     until("the live notice", || seen.len() == 2).await;
     assert_eq!(seen.all(), ["g1 (replayed)", "g2"]);
+}
+
+#[tokio::test]
+async fn c44_reports_an_unknown_outcome_when_a_command_ran_and_only_its_second_copy_was_refused() {
+    let host = host().await;
+    for (what, code) in [
+        ("the player is kicked", "not-joined"),
+        ("the room is closed", "not-joined"),
+        ("the room is created again", "stale-room"),
+        ("the room is created again and its first snapshot is lost", "stale-room"),
+    ] {
+        let id = new_id();
+        let is_kicked = what == "the player is kicked";
+        let is_created_again = code == "stale-room";
+        // The command is sent again after the reconnect and not before: the reconnect waits for the test, and the retry
+        // interval is longer than the test.
+        let (allow, allowed) = tokio::sync::watch::channel(false);
+        let tokens = Arc::new(AtomicU32::new(0));
+        let options_of_bob = options().retry_interval(Duration::from_secs(60)).token_provider(move || {
+            let is_first = tokens.fetch_add(1, Ordering::Relaxed) == 0;
+            let mut allowed = allowed.clone();
+            async move {
+                if !is_first {
+                    allowed.wait_for(|is_allowed| *is_allowed).await?;
+                }
+                Ok::<_, RecvError>("any".to_owned())
+            }
+        });
+        let (alice, bob) = (host.open("alice", options()).await, host.open("bob", options_of_bob).await);
+        let (alice_room, alice_sees) = join(&alice, "counter", &id, create()).await;
+        let (bob_room, bob_sees) = join(&bob, "counter", &id, JoinOptions::new()).await;
+
+        // The command runs, and its reply is lost.
+        host.drop(&bob, "$reply", 1).await;
+        let in_flight = bob_room.clone();
+        let adding = start(async move { in_flight.request("add", &json!({ "amount": 5 })).await }).await;
+        until("the command to run", || alice_sees.values.last() == Some(5)).await;
+        if is_kicked {
+            request(&alice_room, "kick", json!({ "player": "bob" })).await;
+            until("bob is told", || bob_room.closed_reason().is_some()).await;
+        }
+        host.disconnect(&bob).await;
+        until("bob notices the drop", || bob.state() == ClientState::Reconnecting).await;
+        if !is_kicked {
+            request(&alice_room, "close", Value::Null).await;
+            // Until then, joining gives her the old room.
+            until("alice is told", || alice_room.closed_reason().is_some()).await;
+        }
+        let _new_room = if is_created_again {
+            Some(join(&alice, "counter", &id, create().settings(&json!({ "start": 100 }))).await)
+        } else {
+            None
+        };
+        if what.ends_with("lost") {
+            host.drop(&bob, "$snapshot", 2).await; // that of the user channel is the other one
+        }
+        assert!(!adding.is_over(), "{what}");
+        allow.send_replace(true);
+
+        until("the command is over", || adding.is_over()).await;
+        let error = adding.failed();
+        let Error::OutcomeUnknown { refusal: Some(refusal), .. } = error else { panic!("{what}: {error:?}") };
+        assert!(matches!(&*refusal, Error::Room { code: got, .. } if got == code), "{what}: {refusal:?}");
+        // The command did not run in the room that has taken the other's place, and bob follows that one.
+        assert_eq!(bob_room.closed_reason().is_none(), is_created_again, "{what}");
+        if is_created_again {
+            until("bob has the state of the new room", || bob_sees.values.last() == Some(100)).await;
+            assert_eq!(add(&bob_room, 1).await, 101);
+        }
+    }
 }
 
 #[tokio::test]

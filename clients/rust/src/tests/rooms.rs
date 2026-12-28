@@ -325,7 +325,7 @@ async fn c31_a_room_is_left_again_when_the_server_accepted_the_join_and_only_the
     g.deliver(&first()).await;
     g.wait(1100).await;
     let id = g.sent("sys/join")[0].cmd().to_owned();
-    assert!(matches!(joining.failed(), Error::OutcomeUnknown { command_id } if command_id == id));
+    assert!(matches!(joining.failed(), Error::OutcomeUnknown { command_id, .. } if command_id == id));
     assert_eq!(g.sent("sys/leave").len(), 1);
 }
 
@@ -337,7 +337,7 @@ async fn c31_a_room_is_left_again_when_no_snapshot_follows_the_reply() {
     g.reply(&g.sent("sys/join")[0], JOINED).await;
     g.wait(1100).await;
     let id = g.sent("sys/join")[0].cmd().to_owned();
-    assert!(matches!(joining.failed(), Error::OutcomeUnknown { command_id } if command_id == id));
+    assert!(matches!(joining.failed(), Error::OutcomeUnknown { command_id, .. } if command_id == id));
     assert_eq!(g.sent("sys/leave").len(), 1);
 }
 
@@ -836,7 +836,7 @@ async fn each_command_without_a_reply_is_sent_again_every_3_seconds_until_its_ti
         }
     }
     let id = g.sent("cmd/one")[0].cmd().to_owned();
-    assert!(matches!(one.failed(), Error::OutcomeUnknown { command_id } if command_id == id));
+    assert!(matches!(one.failed(), Error::OutcomeUnknown { command_id, .. } if command_id == id));
     assert_fails!(two.failed(), Error::OutcomeUnknown { .. });
 }
 

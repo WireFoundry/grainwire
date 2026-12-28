@@ -30,6 +30,7 @@ final class _Pending {
     required this.payload,
     required this.deadline,
     required this.lastSentAt,
+    this.refused,
   });
 
   final String cmd;
@@ -40,6 +41,24 @@ final class _Pending {
   final int deadline;
   final Completer<ReplyMessage> outcome = Completer();
   int lastSentAt;
+
+  /// For a command, which can change the room: called with every refusal, at once, also while another copy may still run.
+  /// Null for a request whose first refusal is its answer.
+  final void Function(ReplyMessage)? refused;
+
+  /// How many copies were handed to a connection and may have run, or may run yet: all but those the server said it
+  /// changed nothing with.
+  int copies = 0;
+
+  /// How many copies may still be answered: those sent on the current connection that have no reply yet.
+  int awaited = 0;
+
+  /// The last refusal of a copy of a command, while another copy may have run.
+  ReplyMessage? refusal;
+
+  /// True for a command that is not sent again for now: one copy was refused, and the reply to another, which may still
+  /// run, is on its way. One more copy would only put off the moment at which all of them are answered.
+  bool get isHeld => refusal != null && awaited > 0;
 
   /// True once the request was handed to a connection: the server may have it, whatever happened to that connection.
   bool mayHaveArrived = false;
@@ -270,7 +289,7 @@ final class GrainWireClient {
         'data': ?data,
       });
       _resultOf(reply);
-      room._joined(_clock());
+      room._joined(reply.ri, _clock());
 
       // The reply and the snapshot can arrive in either order, and the snapshot can be lost. If it is, the room asks
       // for one with a sync (see OrderingEngine.expectBaseline); this waits for whichever arrives.
@@ -338,7 +357,7 @@ final class GrainWireClient {
     for (final pending in [..._pending.values]) {
       // The server may have the command: "not sent" would invite the app to send it again under another id.
       final mayHaveRun = pending.kind == _RequestKind.command && pending.mayHaveArrived;
-      _fail(pending, mayHaveRun ? OutcomeUnknownException(pending.cmd) : const NotConnectedException());
+      mayHaveRun ? _abandon(pending) : _fail(pending, const NotConnectedException());
     }
 
     _setState(ClientState.disconnected);
@@ -367,13 +386,14 @@ final class GrainWireClient {
     }
   }
 
-  /// Sends a request. Completes with its reply, whatever its status.
+  /// Sends a request. Completes with its reply, whatever its status. For [refused], see [_Pending.refused].
   Future<ReplyMessage> _request(
     _RequestKind kind,
     String roomKey,
     String path,
     Map<String, Object?> body, {
     int? timeout,
+    void Function(ReplyMessage)? refused,
   }) async {
     if (!_isConnected && kind != _RequestKind.join) throw const NotConnectedException();
     if (kind == _RequestKind.command && _pendingCommands >= _maxPendingCommands) {
@@ -392,6 +412,7 @@ final class GrainWireClient {
       payload: jsonEncode({...body, 'cmd': cmd}),
       deadline: now + (timeout ?? _settings.requestTimeout),
       lastSentAt: now,
+      refused: refused,
     );
     _pending[cmd] = pending;
     if (kind == _RequestKind.command) _pendingCommands++;
@@ -421,7 +442,7 @@ final class GrainWireClient {
     if (!_isConnected) return;
     for (final pending in [..._pending.values]) {
       if (pending.kind != _RequestKind.command || identical(pending.sentOn, _connection)) continue;
-      if ((roomKey == null || pending.roomKey == roomKey) && !_waitsForRoom(pending)) _publish(pending);
+      if ((roomKey == null || pending.roomKey == roomKey) && !_waits(pending)) _publish(pending);
     }
   }
 
@@ -433,6 +454,9 @@ final class GrainWireClient {
     final room = _rooms[pending.roomKey];
     return room != null && !room._takesCommands;
   }
+
+  /// True for a request that is not to be sent again just now.
+  bool _waits(_Pending pending) => pending.isHeld || _waitsForRoom(pending);
 
   // ---------------------------------------------------------------- connection
 
@@ -491,6 +515,11 @@ final class GrainWireClient {
 
     // The back-off is not started again here: this connection has not shown yet that it lasts.
     _connectedAt = _clock();
+    // A reply goes to the connection its request came on, so none comes any more for what was sent before.
+    for (final pending in _pending.values) {
+      pending.awaited = 0;
+    }
+
     // From the first connection that offers it, the channel is one of the rooms the client follows.
     if (_userChannelOffered) _rooms[_userRoom.key] = _userRoom;
     _setState(ClientState.connected);
@@ -577,7 +606,7 @@ final class GrainWireClient {
     for (final pending in [..._pending.values]) {
       if (pending.kind != _RequestKind.join) continue;
       if (!_userChannelOffered && pending.roomKey == _userRoom.key) {
-        _fail(pending, OutcomeUnknownException(pending.cmd));
+        _abandon(pending);
       } else {
         _publish(pending);
       }
@@ -666,14 +695,14 @@ final class GrainWireClient {
   /// Ends the requests whose time is up.
   void _expire(int now) {
     for (final pending in [..._pending.values]) {
-      if (now >= pending.deadline) _fail(pending, OutcomeUnknownException(pending.cmd));
+      if (now >= pending.deadline) _abandon(pending);
     }
   }
 
   void _tick(int now) {
     _expire(now);
     for (final pending in [..._pending.values]) {
-      if (_isConnected && now >= pending.lastSentAt + _settings.retryInterval && !_waitsForRoom(pending)) {
+      if (_isConnected && now >= pending.lastSentAt + _settings.retryInterval && !_waits(pending)) {
         _publish(pending);
       }
     }
@@ -691,7 +720,7 @@ final class GrainWireClient {
 
     for (final pending in _pending.values) {
       consider(pending.deadline);
-      if (_isConnected && !_waitsForRoom(pending)) consider(pending.lastSentAt + _settings.retryInterval);
+      if (_isConnected && !_waits(pending)) consider(pending.lastSentAt + _settings.retryInterval);
     }
 
     for (final room in _rooms.values) {
@@ -717,7 +746,7 @@ final class GrainWireClient {
 
     // Timers can be late, so this is checked here too. The server remembers a command id for 10 minutes only: a command
     // that is sent again long after its time was up could run twice.
-    if (now >= pending.deadline) return _fail(pending, OutcomeUnknownException(pending.cmd));
+    if (now >= pending.deadline) return _abandon(pending);
     pending.lastSentAt = now;
     final places = pending.kind == _RequestKind.command ? _maxUnsent : 2 * _maxUnsent;
     final notSent = _neverSent() ?? (_unacknowledged >= places ? _queueIsFull : null);
@@ -726,6 +755,8 @@ final class GrainWireClient {
       _connection?.publish(pending.topic, pending.payload, _settings.commandQos);
       pending
         ..mayHaveArrived = true
+        ..copies += 1
+        ..awaited += 1
         ..sentOn = _connection;
       return;
     }
@@ -766,21 +797,61 @@ final class GrainWireClient {
     final pending = _pending[reply.cmd];
     if (pending == null) return;
 
-    if (reply.status == 'error' && pending.kind == _RequestKind.command) {
-      // The room could not be reached: the outcome is unknown, so keep the request and let it be sent again.
-      if (reply.code == 'unavailable') return;
+    if (reply.status == ReplyMessage.ok) return _finish(pending, reply);
 
-      // This gateway does not know the connection is in the room (it reconnected elsewhere): join again, then send it
-      // again. If the join fails for now, the room tries again later and sends its commands once it is back.
-      final room = _rooms[pending.roomKey];
-      if (reply.code == 'not-joined' && room != null) {
-        pending.sentOn = null;
-        room._notJoined();
-        return;
-      }
+    // A reply does not say which copy it answers, so what counts is how many copies are left that may have run.
+    pending.awaited--;
+    final isCommandError = reply.status == 'error' && pending.kind == _RequestKind.command;
+    // The room could not be reached. This copy may have run or may run yet, so the request is sent again.
+    if (isCommandError && reply.code == 'unavailable') return _sendAgainLater(pending);
+    pending.copies--;
+
+    // This gateway does not know the connection is in the room (it reconnected elsewhere): join again, then send it again.
+    // If the join fails for now, the room tries again later and sends its commands once it is back.
+    final room = _rooms[pending.roomKey];
+    if (isCommandError && reply.code == 'not-joined' && room != null) {
+      pending.sentOn = null;
+      _finishIfRefused(pending);
+      room._notJoined();
+      return;
     }
 
+    // Nothing was done with this copy. An earlier one may have arrived, so this is no answer to the request: it is sent
+    // again until its time is up.
+    if (reply.isPassingLimit && (pending.copies > 0 || pending.refusal != null)) {
+      _finishIfRefused(pending);
+      return _sendAgainLater(pending);
+    }
+
+    final refused = pending.refused;
+    if (refused == null) return _finish(pending, reply);
+
+    // Another copy may be running still, a save that takes longer than the retry interval say, and only a command that
+    // succeeded is remembered: the refusal of one copy says nothing of the others.
+    pending.refusal = reply;
+    refused(reply);
+    _finishIfRefused(pending);
+    if (pending.awaited <= 0) _abandon(pending);
+  }
+
+  /// Sets the timer, which leaves out what is held (see [_Pending.isHeld]): this may be so no longer.
+  void _sendAgainLater(_Pending pending) => _wakeBy(pending.lastSentAt + _settings.retryInterval);
+
+  /// Ends a command once every copy of it has been refused: only then is it certain that nothing changed.
+  void _finishIfRefused(_Pending pending) {
+    final refusal = pending.refusal;
+    if (refusal != null && pending.copies <= 0) _finish(pending, refusal);
+  }
+
+  void _finish(_Pending pending, ReplyMessage reply) {
     if (_forgetRequest(pending)) pending.outcome.complete(reply);
+  }
+
+  /// Stops waiting for a request that may have reached the server. The error carries the refusal of one of its copies, if
+  /// there was any.
+  void _abandon(_Pending pending) {
+    final refusal = pending.refusal;
+    _fail(pending, OutcomeUnknownException(pending.cmd, refusal: refusal == null ? null : _errorOf(refusal)));
   }
 
   void _fail(_Pending pending, GrainWireException error) {
@@ -809,10 +880,12 @@ Future<GrainWireClient> connectThrough(
   return client;
 }
 
-Object? _resultOf(ReplyMessage reply) => switch (reply.status) {
-  ReplyMessage.ok => reply.data,
-  ReplyMessage.rejected => throw RejectedException(reply.code ?? 'rejected', reply.reason),
-  _ => throw RoomException(reply.code ?? 'error', reply.reason),
+Object? _resultOf(ReplyMessage reply) => reply.status == ReplyMessage.ok ? reply.data : throw _errorOf(reply);
+
+/// The error for a refusal.
+GrainWireException _errorOf(ReplyMessage refusal) => switch (refusal.status) {
+  ReplyMessage.rejected => RejectedException(refusal.code ?? 'rejected', refusal.reason),
+  _ => RoomException(refusal.code ?? 'error', refusal.reason),
 };
 
 /// Room types and ids follow the same rule as in the other clients; anything else the server would refuse.

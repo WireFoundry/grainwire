@@ -83,6 +83,37 @@
       ]
     },
     {
+      "name": "a join of a room that was created again, whose snapshot does not come, is asked about after the gap wait",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 3}, "gives": ["snapshot i1/e1/3"]},
+        {"ms": 5000, "joined": true, "ri": "i2", "current": {"ri": "i1", "se": "e1", "seq": 3}},
+        {"ms": 5250, "gives": ["sync"]},
+        {"ms": 7250, "gives": ["sync"]},
+        {"ms": 7260, "snapshot": {"ri": "i2", "se": "e1", "at": 0}, "gives": ["snapshot i2/e1/0"]},
+        {"ms": 7260, "resynced": {"ri": "i2", "se": "e1", "at": 0}, "current": {"ri": "i2", "se": "e1", "seq": 0}},
+        {"ms": 22260, "gives": ["sync"]}
+      ]
+    },
+    {
+      "name": "a join of the room the client follows, whose snapshot does not come, waits for the next check",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 3}, "gives": ["snapshot i1/e1/3"]},
+        {"ms": 5000, "joined": true, "ri": "i1", "current": {"ri": "i1", "se": "e1", "seq": 3}},
+        {"ms": 15000, "gives": ["sync"]}
+      ]
+    },
+    {
+      "name": "a sync whose snapshot is of a room that was created again, and does not come, is made again",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 3}, "gives": ["snapshot i1/e1/3"]},
+        {"ms": 15000, "gives": ["sync"]},
+        {"ms": 15010, "resynced": {"ri": "i2", "se": "e1", "at": 0}, "current": {"ri": "i1", "se": "e1", "seq": 3}},
+        {"ms": 17000, "gives": ["sync"]},
+        {"ms": 17010, "snapshot": {"ri": "i2", "se": "e1", "at": 0}, "gives": ["snapshot i2/e1/0"]},
+        {"ms": 17010, "resynced": {"ri": "i2", "se": "e1", "at": 0}, "current": {"ri": "i2", "se": "e1", "seq": 0}}
+      ]
+    },
+    {
       "name": "a new epoch is followed only through its snapshot",
       "steps": [
         {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 5}, "gives": ["snapshot i1/e1/5"]},

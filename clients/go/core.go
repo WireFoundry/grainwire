@@ -171,9 +171,10 @@ func (c *core) isConnected() bool {
 // Requests
 
 // request sends a request, and calls done once when it is over; that can be before this returns. A command is held back
-// until its room is joined.
+// until its room is joined. The last argument is for a request that can change the room (see pendingRequest.refused).
 func (c *core) request(
 	kind requestKind, room, path string, timeout time.Duration, body requestBody, done func(outcome),
+	refused func(*replyMessage),
 ) *pendingRequest {
 	now := c.now()
 	body.Cmd = newID()
@@ -181,6 +182,7 @@ func (c *core) request(
 	request := &pendingRequest{
 		cmd: body.Cmd, number: c.requestCount, kind: kind, room: room, topic: "rooms/" + room + "/" + path,
 		payload: body.write(), deadline: now + timeout, lastSentAt: now, done: done,
+		refused: refused,
 	}
 	if !c.isConnected() && kind != joinRequest {
 		done(outcome{err: ErrNotConnected})
@@ -206,7 +208,11 @@ func (c *core) request(
 // abandon stops waiting for a request, which may have reached the server. The cause is the error of the context that ended
 // the wait, or nil when its time was up.
 func (c *core) abandon(request *pendingRequest, cause error) {
-	c.finish(request, outcome{err: &OutcomeUnknownError{CommandID: request.cmd, cause: cause}})
+	unknown := &OutcomeUnknownError{CommandID: request.cmd, cause: cause}
+	if request.refusal != nil {
+		unknown.Refusal = request.refusal.err()
+	}
+	c.finish(request, outcome{err: unknown})
 }
 
 func (c *core) finish(request *pendingRequest, result outcome) {
@@ -274,7 +280,7 @@ func (c *core) sendWaitingCommands(room string) {
 		return
 	}
 	for _, request := range c.pendingOf(commandRequest, room) {
-		if request.sentOn != c.connectionID && !c.waitsForRoom(request) {
+		if request.sentOn != c.connectionID && !c.waits(request) {
 			c.publish(request)
 		}
 	}
@@ -286,6 +292,11 @@ func (c *core) sendWaitingCommands(room string) {
 func (c *core) waitsForRoom(request *pendingRequest) bool {
 	room := c.rooms[request.room]
 	return request.kind == commandRequest && room != nil && !room.takesCommands()
+}
+
+// waits is true for a request that is not to be sent again just now.
+func (c *core) waits(request *pendingRequest) bool {
+	return request.isHeld() || c.waitsForRoom(request)
 }
 
 func (c *core) publish(request *pendingRequest) {
@@ -306,6 +317,8 @@ func (c *core) publish(request *pendingRequest) {
 		c.wake(now + c.options.RetryInterval)
 		if c.handOver(request.topic, request.payload, request.kind, request.deadline-now) {
 			request.mayHaveArrived = true
+			request.copies++
+			request.awaited++
 			request.sentOn = c.connectionID
 			return
 		}
@@ -358,21 +371,58 @@ func (c *core) receiveReply(reply *replyMessage) {
 	if request == nil {
 		return
 	}
-	if reply.status == "error" && request.kind == commandRequest {
-		// The room could not be reached: the outcome is unknown, so keep the request and let it be sent again.
-		if reply.code == "unavailable" {
-			return
-		}
+	if reply.status == "ok" {
+		c.finish(request, outcome{reply: reply})
+		return
+	}
 
+	// A reply does not say which copy it answers, so what counts is how many copies are left that may have run.
+	request.awaited--
+	isCommandError := request.kind == commandRequest && reply.status == "error"
+	// The room could not be reached. This copy may have run or may run yet, so the request is sent again.
+	if isCommandError && reply.code == "unavailable" {
+		c.sendAgainLater(request)
+		return
+	}
+	request.copies--
+
+	room := c.rooms[request.room]
+	switch {
+	case isCommandError && reply.code == "not-joined" && room != nil:
 		// This gateway does not know the connection is in the room (it reconnected elsewhere): join again, then send it
 		// again. If the join fails for now, the room tries again later and sends its commands once it is back.
-		if room := c.rooms[request.room]; reply.code == "not-joined" && room != nil {
-			request.sentOn = 0
-			room.notJoined()
-			return
+		request.sentOn = 0
+		c.finishIfRefused(request)
+		room.notJoined()
+	case isPassingLimit(reply) && (request.copies > 0 || request.refusal != nil):
+		// Nothing was done with this copy. An earlier one may have arrived, so this is no answer to the request: it is sent
+		// again until its time is up.
+		c.finishIfRefused(request)
+		c.sendAgainLater(request)
+	case request.refused == nil:
+		c.finish(request, outcome{reply: reply})
+	default:
+		// Another copy may be running still, a save that takes longer than the retry interval say, and only a command that
+		// succeeded is remembered: the refusal of one copy says nothing of the others.
+		request.refusal = reply
+		request.refused(reply)
+		c.finishIfRefused(request)
+		if request.awaited <= 0 {
+			c.abandon(request, nil)
 		}
 	}
-	c.finish(request, outcome{reply: reply})
+}
+
+// sendAgainLater sets the timer, which leaves out what is held (see pendingRequest.isHeld): this may be so no longer.
+func (c *core) sendAgainLater(request *pendingRequest) {
+	c.wake(request.lastSentAt + c.options.RetryInterval)
+}
+
+// finishIfRefused ends a command once every copy of it has been refused: only then is it certain that nothing changed.
+func (c *core) finishIfRefused(request *pendingRequest) {
+	if request.refusal != nil && request.copies <= 0 {
+		c.finish(request, outcome{reply: request.refusal})
+	}
 }
 
 // Time
@@ -436,7 +486,7 @@ func (c *core) expire(now time.Duration) {
 func (c *core) tick(now time.Duration) {
 	c.expire(now)
 	for _, request := range c.allPending() {
-		if c.isConnected() && now >= request.lastSentAt+c.options.RetryInterval && !c.waitsForRoom(request) {
+		if c.isConnected() && now >= request.lastSentAt+c.options.RetryInterval && !c.waits(request) {
 			c.publish(request)
 		}
 	}
@@ -449,7 +499,7 @@ func (c *core) nextDeadline() (time.Duration, bool) {
 	var next earliest
 	for _, request := range c.pending {
 		next.add(request.deadline)
-		if c.isConnected() && !c.waitsForRoom(request) {
+		if c.isConnected() && !c.waits(request) {
 			next.add(request.lastSentAt + c.options.RetryInterval)
 		}
 	}
@@ -558,12 +608,12 @@ func (c *core) startJoin(operation *joinOperation, body requestBody) {
 			c.finishJoin(operation, err)
 			return
 		}
-		room.joined()
+		room.joined(result.reply.stream.ri)
 
 		// The reply and the snapshot can arrive in either order, and the snapshot can be lost. If it is, the room asks for
 		// one with a sync (see orderingEngine.expectBaseline); this waits for whichever arrives.
 		room.whenReady(request.cmd, func(err error) { c.finishJoin(operation, err) })
-	})
+	}, nil)
 }
 
 func (c *core) finishJoin(operation *joinOperation, err error) {
@@ -586,7 +636,7 @@ func (c *core) finishJoin(operation *joinOperation, err error) {
 		// The server may have this connection in the room all the same: the reply was lost, or no snapshot followed it. Stop
 		// the room's events from coming here. A gateway that never saw the join answers "left" as well.
 		if isUnknown && c.isConnected() {
-			c.request(leaveRequest, room.key, "sys/leave", leaveTimeout, requestBody{}, func(outcome) {})
+			c.request(leaveRequest, room.key, "sys/leave", leaveTimeout, requestBody{}, func(outcome) {}, nil)
 		}
 	}
 	for _, waiter := range operation.waiters {
@@ -810,6 +860,10 @@ func (c *core) connected(answer accepted) {
 
 	// The back-off is not started again here: this connection has not shown yet that it lasts.
 	c.connectedAt = c.now()
+	// A reply goes to the connection its request came on, so none comes any more for what was sent before.
+	for _, request := range c.pending {
+		request.awaited = 0
+	}
 	// From the first connection that offers it, the channel is one of the rooms the client follows.
 	if c.userChannelOffered {
 		c.rooms[c.userRoom.key] = c.userRoom

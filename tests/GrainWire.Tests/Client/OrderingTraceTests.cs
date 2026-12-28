@@ -16,7 +16,7 @@ public class OrderingTraceTests
     private static readonly string s_directory = Path.Combine(AppContext.BaseDirectory, "golden", "ordering");
 
     [Theory]
-    [InlineData("stream.json", 22)]
+    [InlineData("stream.json", 25)]
     [InlineData("history.json", 15)]
     [InlineData("handler-queue.json", 7)]
     [InlineData("random.json", 300)]
@@ -124,7 +124,7 @@ public class OrderingTraceTests
 
         if (step.TryGetProperty("joined", out _))
         {
-            engine.ExpectBaseline(now);
+            engine.ExpectBaseline(Text(step, "ri"), now);
             return [];
         }
 

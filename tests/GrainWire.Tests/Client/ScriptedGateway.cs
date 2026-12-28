@@ -210,7 +210,8 @@ public sealed class ScriptedGateway : IAsyncDisposable
     /// <param name="se">With <paramref name="at"/>: the snapshot the server sent just before the reply, as a join and a
     /// "resynced" name it.</param>
     /// <param name="at">See <paramref name="se"/>.</param>
-    public Task Reply(string clientId, string commandId, string status = "ok", string? code = null, string? d = null, string? se = null, long? at = null)
+    /// <param name="ri">The incarnation of the room that answers.</param>
+    public Task Reply(string clientId, string commandId, string status = "ok", string? code = null, string? d = null, string? se = null, long? at = null, string ri = "i1")
     {
         JsonObject reply = new() { ["t"] = "$reply", ["room"] = Room, ["cmd"] = commandId, ["status"] = status };
         if (code is not null)
@@ -218,7 +219,7 @@ public sealed class ScriptedGateway : IAsyncDisposable
             reply["code"] = code;
         }
 
-        reply["ri"] = "i1";
+        reply["ri"] = ri;
         if (se is not null)
         {
             reply["se"] = se;

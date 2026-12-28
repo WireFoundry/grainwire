@@ -147,9 +147,11 @@ func (e *orderingEngine) historyNotGiven(start int64) {
 	}
 }
 
-// expectBaseline is for when a snapshot should have arrived (after a successful join) but may have been lost.
-func (e *orderingEngine) expectBaseline(now time.Duration) {
-	if !e.isReady() {
+// expectBaseline is for when a snapshot should have arrived (after a successful join) but may have been lost. The incarnation
+// is the one the server says the client is in now, or empty when it named none: a client that follows another one has no
+// baseline of it yet.
+func (e *orderingEngine) expectBaseline(now time.Duration, ri string) {
+	if !e.isReady() || (ri != "" && ri != e.stream.ri) {
 		e.wait(now)
 	}
 }
@@ -242,13 +244,14 @@ func (e *orderingEngine) confirmInSync(now time.Duration) []orderingAction {
 //
 // If that very snapshot was refused because it belongs to a stream the client had left, the client was wrong about which of
 // the two streams is over (it had followed a late snapshot of an epoch it had never seen), and the snapshot is applied after
-// all.
+// all. A snapshot of an incarnation the client does not follow yet was lost: the client asks for it again soon.
 func (e *orderingEngine) confirmResynced(current stream, at *int64, now time.Duration) []orderingAction {
 	// That a refused snapshot arrived after the sync was sent does not make it the answer: the answer can be lost, and a late
 	// snapshot of the stream that really is over can arrive in its place. So it has to be the snapshot the reply names, and a
 	// reply that names none (an older server) overrides nothing. Only the last snapshot to arrive is kept.
 	refused := e.refused
 	if refused == nil || at == nil || refused.stream != current || refused.at != *at {
+		e.expectBaseline(now, current.ri)
 		return nil
 	}
 	if e.couldHideKeptEvents(refused) {

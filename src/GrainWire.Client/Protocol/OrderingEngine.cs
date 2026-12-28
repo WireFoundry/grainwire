@@ -70,10 +70,17 @@ public sealed class OrderingEngine
         }
     }
 
-    /// <summary>Call when a snapshot should have arrived (after a successful join) but may have been lost.</summary>
-    public void ExpectBaseline(long now)
+    /// <summary>
+    /// Call when a snapshot should have arrived (after a successful join) but may have been lost.
+    /// </summary>
+    /// <param name="incarnation">
+    /// The incarnation the server says the client is in now, or null when it named none: a client that follows another one
+    /// has no baseline of it yet.
+    /// </param>
+    /// <param name="now">The current time.</param>
+    public void ExpectBaseline(string? incarnation, long now)
     {
-        if (!_hasBaseline)
+        if (!_hasBaseline || (incarnation is not null && incarnation != _incarnation))
         {
             _waitingSince ??= now;
         }
@@ -189,7 +196,8 @@ public sealed class OrderingEngine
     /// The server answered a sync with "resynced": just before, it sent a snapshot of the stream that is current, and
     /// the reply says which one. If that very snapshot was refused because it belongs to a stream the client had left,
     /// the client was wrong about which of the two streams is over (it had followed a late snapshot of an epoch it had
-    /// never seen), and the snapshot is applied after all.
+    /// never seen), and the snapshot is applied after all. A snapshot of an incarnation the client does not follow yet was
+    /// lost: the client asks for it again soon.
     /// </summary>
     /// <param name="incarnation">The reply's <c>ri</c>, or null when it has none.</param>
     /// <param name="epoch">The reply's <c>se</c>, or null when it has none.</param>
@@ -203,6 +211,7 @@ public sealed class OrderingEngine
         // arrive is kept.
         if (_refused is not { } snapshot || snapshot.Incarnation != incarnation || snapshot.Epoch != epoch || snapshot.At != at)
         {
+            ExpectBaseline(incarnation, now);
             return [];
         }
 

@@ -121,9 +121,10 @@ final class OrderingEngine {
     return min(behind, idle);
   }
 
-  /// Call when a snapshot should have arrived (after a successful join) but may have been lost.
-  void expectBaseline(int now) {
-    if (!_hasBaseline) _waitingSince ??= now;
+  /// Call when a snapshot should have arrived (after a successful join) but may have been lost. [ri] is the incarnation the
+  /// server says the client is in now, if it named one: a client that follows another one has no baseline of it yet.
+  void expectBaseline(String? ri, int now) {
+    if (!_hasBaseline || (ri != null && ri != _ri)) _waitingSince ??= now;
   }
 
   List<OrderingAction> receiveSnapshot(SnapshotMessage snapshot, int now) {
@@ -208,13 +209,18 @@ final class OrderingEngine {
   /// The server answered a sync with "resynced": just before, it sent a snapshot of the stream that is current, and the
   /// reply says which one ([sent]). If that very snapshot was refused because it belongs to a stream the client had
   /// left, the client was wrong about which of the two streams is over (it had followed a late snapshot of an epoch it
-  /// had never seen), and the snapshot is applied after all.
+  /// had never seen), and the snapshot is applied after all. A snapshot of an incarnation the client does not follow yet was
+  /// lost: the client asks for it again soon.
   List<OrderingAction> confirmResynced(SentSnapshot sent, int now) {
     // That a refused snapshot arrived after the sync was sent does not make it the answer: the answer can be lost, and
     // a late snapshot of the stream that really is over can arrive in its place. So it has to be the snapshot the reply
     // names, and a reply that names none (an older server) overrides nothing. Only the last snapshot to arrive is kept.
     final refused = _refused;
-    if (refused == null || refused.ri != sent.ri || refused.se != sent.se || refused.at != sent.at) return _nothing;
+    if (refused == null || refused.ri != sent.ri || refused.se != sent.se || refused.at != sent.at) {
+      expectBaseline(sent.ri, now);
+      return _nothing;
+    }
+
     if (_couldHideKeptEvents(refused)) {
       // The sync named no place, since the client has seen no kept event. The next one does, and tick sends it.
       _held = refused;

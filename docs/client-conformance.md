@@ -75,6 +75,9 @@ These need a server, or a stand-in for the MQTT library, that sends what the tes
 | C41 | When the app closes the client, report an unknown outcome for a command that was sent and has no reply yet, and that nothing was sent for one that was still held back. |
 | C42 | Announce the largest packet it accepts, and take one of exactly that size. End the connection at a larger one, and reconnect. |
 | C43 | Keep no more members of a room than a snapshot of the largest size it accepts could list, at 20 bytes and the length of the player's id and role for each, as the language counts it. Call the presence handlers for the others too, and count anew at each snapshot. |
+| C44 | Report a command as refused only when every copy of it was refused. Sent once and refused: report the refusal. Sent more than once and one copy refused: wait for the replies to the others sent on this connection, and send no more meanwhile. A success counts. Without one, report an unknown outcome with the refusal beside it: when the time is up, when the client is closed, and at once when no other copy can be answered any more. A copy the gateway did nothing with (`not-joined`, `rate-limited`, `too-many-requests`) counts as never sent. Against the test host too: `add` with its `$reply` dropped; then `kick`, `close`, or `close` and create again, before the client is back. |
+| C45 | Stay in a room that was created again under the same id when a command for the one before it is answered `stale-room`, also when the snapshot of the new room is lost. Which room the client is in is what the reply to its join, or a `resynced`, says. Ask for that snapshot after the gap wait, not at the next idle check. End the room when a command for the room the client is in gets that answer. |
+| C46 | Take `rate-limited` and `too-many-requests` for limits that pass. Join a room again a little later when its rejoin gets one. Send a command or a join again, until its time is up, when an earlier copy may have arrived. Fail one that was sent once. |
 
 ### Files
 
@@ -127,7 +130,7 @@ one of these:
 
 | Field | What happens |
 |---|---|
-| `joined` | The join was accepted, and no snapshot has come yet. |
+| `joined` | The join was accepted, and its snapshot has not come yet. `ri`, beside it, is the incarnation the reply names; without it, the reply names none. |
 | `event` | An event arrives: `ri`, `se`, `seq`, and `h` when the room keeps it. `bytes` is the size it counts for; without it, 0. |
 | `snapshot` | A snapshot arrives: `ri`, `se`, `at`, and `h`, `after`, `missed` (the `h` of each event) and `gap` where it has them. |
 | `inSync` | The answer to a sync arrives: `in-sync`. |

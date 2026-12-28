@@ -23,6 +23,8 @@ internal static partial class Wire
     public const string NotJoined = "not-joined";
     public const string StaleRoom = "stale-room";
     public const string Unavailable = "unavailable";
+    public const string RateLimited = "rate-limited";
+    public const string TooManyRequests = "too-many-requests";
 
     /// <summary>The CONNACK user property that carries the player id the server derived from the credentials.</summary>
     public const string PlayerProperty = "gw-player";

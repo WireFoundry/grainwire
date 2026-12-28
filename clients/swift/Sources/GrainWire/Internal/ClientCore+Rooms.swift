@@ -93,7 +93,7 @@ extension ClientCore {
             do {
                 let reply = try result.get()
                 _ = try reply.result.get()
-                self.joined(room)
+                self.joined(room, ri: reply.ri)
 
                 // The reply and the snapshot can arrive in either order, and the snapshot can be lost. If it is, the room asks
                 // for one with a sync (see OrderingEngine.expectBaseline); this waits for whichever arrives.
@@ -131,14 +131,15 @@ extension ClientCore {
         finishJoin(operation, GrainWireError.outcomeUnknown(commandID: ""))
     }
 
-    /// The server has accepted a join.
-    private func joined(_ room: RoomState) {
+    /// The server has accepted a join, to the incarnation `ri` of the room when its reply names one.
+    private func joined(_ room: RoomState, ri: String?) {
         room.attach()
         room.placeLost = false
         room.joinedOnce = true
         room.rejoinDelay = settings.reconnectDelay
         room.nextRejoinAt = nil
-        room.engine.expectBaseline(now: now)
+        room.incarnation = ri ?? room.incarnation
+        room.engine.expectBaseline(ri: ri, now: now)
         watchEngine(of: room)
         // What waited for the room goes out now, under its original command ids.
         sendWaitingCommands(of: room.key)
@@ -218,12 +219,13 @@ extension ClientCore {
 
         // No reply in time. If the connection is gone, the reconnect joins again; if it is up, the room tries again later.
         case .failure: rejoinLater(room)
-        case .success(let reply) where reply.status == .ok: joined(room)
+        case .success(let reply) where reply.status == .ok: joined(room, ri: reply.ri)
         case .success(let reply) where reply.code == "room-not-found": close(room, ClosedInfo(reason: .lost))
-        case .success(let reply) where reply.status == .rejected || reply.code == "not-member":
+        case .success(let reply) where (reply.status == .rejected && !reply.isPassingLimit) || reply.code == "not-member":
             close(room, ClosedInfo(reason: .removed, message: reply.reason))
 
-        // "unavailable" and the like: the room could not be reached just now (a silo is recovering, say).
+        // "unavailable" and the like: the room could not be reached just now (a silo is recovering, say), or the client joined
+        // too many rooms at once for the gateway's limit.
         case .success: rejoinLater(room)
         }
     }
@@ -323,6 +325,8 @@ extension ClientCore {
         // Pages of history asked for without a position end before what the app has been given: after a first snapshot, a new
         // incarnation or a gap, that is where this snapshot's events begin.
         if room.pageIncarnation != snapshot.ri || applied.historyGap {
+            // Not for the incarnation the app is shown already: a late snapshot of it does not say where the client is.
+            if room.pageIncarnation != snapshot.ri { room.incarnation = snapshot.ri }
             room.pageResets += 1
             room.pageIncarnation = snapshot.ri
             room.pageBefore = applied.replayed.first?.h ?? (snapshot.h ?? 0) + 1
@@ -497,6 +501,7 @@ extension ClientCore {
         case "in-sync" where reply.status == .ok:
             apply(room.engine.confirmInSync(now: now), to: room)
         case "resynced" where reply.status == .ok:
+            room.incarnation = reply.ri ?? room.incarnation
             apply(room.engine.confirmResynced(ri: reply.ri, se: reply.se, at: reply.at, now: now), to: room)
         case "room-not-found": close(room, ClosedInfo(reason: .lost))
         case "not-member": close(room, ClosedInfo(reason: .removed))

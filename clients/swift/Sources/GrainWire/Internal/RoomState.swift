@@ -62,6 +62,10 @@ final class RoomState {
 
     /// The user channel was taken away on the server: its place is no use in the channel that replaces it.
     var placeLost = false
+
+    /// The incarnation of the room this client is in, as the server last said with a reply or a snapshot. The engine is behind
+    /// it while the snapshot of a room that was created anew is on its way, or lost.
+    var incarnation: String?
     var isSyncing = false
     var syncWaiters: [Outcome<Void>] = []
 

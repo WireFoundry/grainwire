@@ -172,6 +172,8 @@ extension ClientCore {
 
         // The back-off is not started again here: this connection has not shown yet that it lasts.
         connectedAt = now
+        // A reply goes to the connection its request came on, so none comes any more for what was sent before.
+        for request in pending.values { request.awaited = 0 }
         // From the first connection that offers it, the channel is one of the rooms the client follows.
         let userRoom = userRoom.value(on: self)
         if userChannelOffered { rooms[userRoom.key] = userRoom }

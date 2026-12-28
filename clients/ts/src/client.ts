@@ -238,12 +238,39 @@ interface Pending {
   /** True once the request was handed to a connection: the server may have it, whatever happened to that connection. */
   mayHaveArrived: boolean;
   /**
+   * How many copies were handed to a connection and may have run, or may run yet: all but those the server said it
+   * changed nothing with.
+   */
+  copies: number;
+  /** How many copies may still be answered: those sent on the current connection that have no reply yet. */
+  awaited: number;
+  /** The last refusal of a copy of a command, while another copy may have run. */
+  refusal: ReplyEnvelope | undefined;
+  /**
+   * For a command, which can change the room: called with every refusal, at once, also while another copy may still run.
+   * Undefined for a request whose first refusal is its answer.
+   */
+  refused: ((reply: ReplyEnvelope) => void) | undefined;
+  /**
    * The number of the connection the request was last sent on. Undefined when it was not sent, or when the gateway said
    * that it did nothing with it: it is then to be sent as soon as its room is joined.
    */
   sentOn: number | undefined;
   resolve: (reply: ReplyEnvelope) => void;
   reject: (error: Error) => void;
+}
+
+/**
+ * True for a command that is not sent again for now: one copy was refused, and the reply to another, which may still
+ * run, is on its way. One more copy would only put off the moment at which all of them are answered.
+ */
+function isHeld(pending: Pending): boolean {
+  return pending.refusal !== undefined && pending.awaited > 0;
+}
+
+/** True for a refusal because of a limit that passes. The gateway did nothing with the request. */
+function isPassingLimit(reply: ReplyEnvelope): boolean {
+  return reply.status === "rejected" && (reply.code === "rate-limited" || reply.code === "too-many-requests");
 }
 
 interface Settings {
@@ -518,7 +545,7 @@ export class GrainWireClient {
     try {
       const reply = await this.request("join", key, "sys/join", { create: options.create === true, options: options.options, data: options.data });
       interpret(reply);
-      room._joined(Date.now());
+      room._joined(reply.ri, Date.now());
 
       // The reply and the snapshot can arrive in either order, and the snapshot can be lost. If it is, the room asks
       // for one with a sync (see OrderingEngine.expectBaseline); this waits for whichever arrives.
@@ -547,7 +574,7 @@ export class GrainWireClient {
     for (const pending of [...this.pending.values()]) {
       // The server may have the command: "not sent" would invite the app to send it again under another id.
       const mayHaveRun = pending.kind === "command" && pending.mayHaveArrived;
-      this.settle(pending, undefined, mayHaveRun ? new OutcomeUnknownError(pending.cmd) : new NotConnectedError());
+      this.settle(pending, undefined, mayHaveRun ? outcomeUnknown(pending) : new NotConnectedError());
     }
     this.setState("disconnected");
     for (const room of this.rooms.values()) room._failReadyWaiters(new NotConnectedError());
@@ -580,8 +607,8 @@ export class GrainWireClient {
     }
   }
 
-  /** @internal Sends a request and resolves with its reply, whatever its status. */
-  request(kind: RequestKind, roomKey: string, path: string, body: Record<string, unknown>, timeoutMs?: number): Promise<ReplyEnvelope> {
+  /** @internal Sends a request and resolves with its reply, whatever its status. For `refused`, see Pending. */
+  request(kind: RequestKind, roomKey: string, path: string, body: Record<string, unknown>, timeoutMs?: number, refused?: (reply: ReplyEnvelope) => void): Promise<ReplyEnvelope> {
     if (this._state !== "connected" && kind !== "join") return Promise.reject(new NotConnectedError());
     const cmd = newId();
     const now = Date.now();
@@ -595,6 +622,10 @@ export class GrainWireClient {
         deadline: now + (timeoutMs ?? this.settings.requestTimeoutMs),
         lastSentAt: now,
         mayHaveArrived: false,
+        copies: 0,
+        awaited: 0,
+        refusal: undefined,
+        refused,
         sentOn: undefined,
         resolve,
         reject,
@@ -626,7 +657,7 @@ export class GrainWireClient {
     if (this._state !== "connected") return;
     for (const pending of [...this.pending.values()]) {
       if (pending.kind !== "command" || pending.sentOn === this.connections) continue;
-      if ((roomKey === undefined || pending.roomKey === roomKey) && !this.waitsForRoom(pending)) this.publish(pending);
+      if ((roomKey === undefined || pending.roomKey === roomKey) && !this.waits(pending)) this.publish(pending);
     }
   }
 
@@ -639,6 +670,11 @@ export class GrainWireClient {
     if (pending.kind !== "command") return false;
     const room = this.rooms.get(pending.roomKey);
     return room !== undefined && !room._takesCommands;
+  }
+
+  /** True for a request that is not to be sent again just now. */
+  private waits(pending: Pending): boolean {
+    return isHeld(pending) || this.waitsForRoom(pending);
   }
 
   // ---------------------------------------------------------------- connection
@@ -733,6 +769,8 @@ export class GrainWireClient {
           if (this.userChannelOffered) this.rooms.set(this.userRoom.key, this.userRoom);
           this.connections++;
           this.unacknowledged = 0;
+          // A reply goes to the connection its request came on, so none comes any more for what was sent before.
+          for (const pending of this.pending.values()) pending.awaited = 0;
           this.setState("connected");
           if (settled) {
             void this.resume();
@@ -825,7 +863,7 @@ export class GrainWireClient {
     // offer the channel. The other joins go out again on this connection.
     if (!this.userChannelOffered) {
       for (const pending of [...this.pending.values()]) {
-        if (pending.kind === "join" && pending.roomKey === this.userRoom.key) this.settle(pending, undefined, new OutcomeUnknownError(pending.cmd));
+        if (pending.kind === "join" && pending.roomKey === this.userRoom.key) this.abandon(pending);
       }
     }
 
@@ -857,7 +895,7 @@ export class GrainWireClient {
     // Timers can be late: they stand still while a device sleeps. The server remembers a command id for 10 minutes
     // only, so a command that is sent again long after its time was up could run twice.
     if (now >= pending.deadline) {
-      this.settle(pending, undefined, new OutcomeUnknownError(pending.cmd));
+      this.abandon(pending);
       return;
     }
 
@@ -867,6 +905,8 @@ export class GrainWireClient {
     if (!notSent) {
       this.publishNow(pending.topic, inFormat(pending.payload, this.format));
       pending.mayHaveArrived = true;
+      pending.copies++;
+      pending.awaited++;
       pending.sentOn = this.connections;
       return;
     }
@@ -917,36 +957,68 @@ export class GrainWireClient {
   private receiveReply(reply: ReplyEnvelope): void {
     const pending = reply.cmd === undefined ? undefined : this.pending.get(reply.cmd);
     if (!pending) return;
-
-    if (reply.status === "error" && pending.kind === "command") {
-      // The room could not be reached: the outcome is unknown, so keep the request and let the retry timer re-send it.
-      if (reply.code === "unavailable") return;
-
-      // This gateway does not know the connection is in the room (it reconnected elsewhere): join again, then re-send.
-      if (reply.code === "not-joined") {
-        const room = this.rooms.get(pending.roomKey);
-        if (room) {
-          // If the join fails for now, the room tries again later and sends its commands once it is back.
-          pending.sentOn = undefined;
-          room._notJoined();
-          return;
-        }
-      }
+    if (reply.status === "ok") {
+      this.settle(pending, reply, undefined);
+      return;
     }
 
-    this.settle(pending, reply, undefined);
+    // A reply does not say which copy it answers, so what counts is how many copies are left that may have run.
+    pending.awaited--;
+    const isCommandError = reply.status === "error" && pending.kind === "command";
+    // The room could not be reached. This copy may have run or may run yet, so the retry timer sends the request again.
+    if (isCommandError && reply.code === "unavailable") return;
+    pending.copies--;
+
+    // This gateway does not know the connection is in the room (it reconnected elsewhere): join again, then re-send.
+    const room = this.rooms.get(pending.roomKey);
+    if (isCommandError && reply.code === "not-joined" && room) {
+      // If the join fails for now, the room tries again later and sends its commands once it is back.
+      pending.sentOn = undefined;
+      this.settleIfRefused(pending);
+      room._notJoined();
+      return;
+    }
+
+    // Nothing was done with this copy. An earlier one may have arrived, so this is no answer to the request: the retry
+    // timer sends it again until its time is up.
+    if (isPassingLimit(reply) && (pending.copies > 0 || pending.refusal)) {
+      this.settleIfRefused(pending);
+      return;
+    }
+
+    if (!pending.refused) {
+      this.settle(pending, reply, undefined);
+      return;
+    }
+
+    // Another copy may be running still, a save that takes longer than the retry interval say, and only a command that
+    // succeeded is remembered: the refusal of one copy says nothing of the others.
+    pending.refusal = reply;
+    pending.refused(reply);
+    this.settleIfRefused(pending);
+    if (pending.awaited <= 0) this.abandon(pending);
+  }
+
+  /** Ends a command once every copy of it has been refused: only then is it certain that nothing changed. */
+  private settleIfRefused(pending: Pending): void {
+    if (pending.refusal && pending.copies <= 0) this.settle(pending, pending.refusal, undefined);
+  }
+
+  /** Stops waiting for a request that may have reached the server. */
+  private abandon(pending: Pending): void {
+    this.settle(pending, undefined, outcomeUnknown(pending));
   }
 
   private settle(pending: Pending, reply: ReplyEnvelope | undefined, error: Error | undefined): void {
     if (!this.pending.delete(pending.cmd)) return;
     if (reply) pending.resolve(reply);
-    else pending.reject(error ?? new OutcomeUnknownError(pending.cmd));
+    else pending.reject(error ?? outcomeUnknown(pending));
   }
 
   private tick(now: number): void {
     for (const pending of [...this.pending.values()]) {
-      if (now >= pending.deadline) this.settle(pending, undefined, new OutcomeUnknownError(pending.cmd));
-      else if (this._state === "connected" && now - pending.lastSentAt >= this.settings.retryIntervalMs && !this.waitsForRoom(pending)) this.publish(pending);
+      if (now >= pending.deadline) this.abandon(pending);
+      else if (this._state === "connected" && now - pending.lastSentAt >= this.settings.retryIntervalMs && !this.waits(pending)) this.publish(pending);
     }
 
     if (this._state !== "connected") return;
@@ -980,6 +1052,11 @@ export class Room<TView = unknown> {
   private joinedOnce = false;
   /** The user channel was taken away on the server: its place is no use in the channel that replaces it. */
   private placeLost = false;
+  /**
+   * The incarnation of the room this client is in, as the server last said with a reply or a snapshot. The engine is
+   * behind it while the snapshot of a room that was created anew is on its way, or lost.
+   */
+  private incarnation: string | undefined;
   private syncing = false;
   private rejoining: Promise<void> | undefined;
   private rejoinDelay: number;
@@ -1086,13 +1163,14 @@ export class Room<TView = unknown> {
    * Sends a command and waits for the outcome. Resolves with the handler's return value once the command has
    * committed. Rejects with RejectedError when the room refused it, RoomError when it could not be processed, and
    * OutcomeUnknownError when no reply arrived in time or before the client was closed (it is re-sent with the same
-   * command id until then, so it cannot run twice).
+   * command id until then, so it cannot run twice), or when one copy was refused and another may have run.
    */
   async request<TResult = unknown>(name: string, data?: unknown, options: RequestOptions = {}): Promise<TResult> {
     this.ensureOpen();
     ensurePatience(options.timeoutMs, "timeoutMs");
-    const reply = await this.client.request("command", this.key, `cmd/${name}`, { ri: this.engine.current.ri, d: data }, options.timeoutMs);
-    return this.interpret(reply) as TResult;
+    const ri = this.engine.current.ri;
+    const reply = await this.client.request("command", this.key, `cmd/${name}`, { ri, d: data }, options.timeoutMs, (refusal) => this.endIfGone(refusal, ri));
+    return interpret(reply) as TResult;
   }
 
   /**
@@ -1140,7 +1218,8 @@ export class Room<TView = unknown> {
     const continues = before === undefined && ri !== undefined && this.pageIncarnation === ri;
     const resets = this.pageResets;
     const reply = await this.client.request("command", this.key, "sys/history", { ri, before: continues ? this.pageBefore : before, limit });
-    this.interpret(reply);
+    this.endIfGone(reply, ri);
+    interpret(reply);
     const events = keptEvents(reply.events);
     const next = typeof reply.next === "number" ? reply.next : undefined;
 
@@ -1181,14 +1260,15 @@ export class Room<TView = unknown> {
     return this.attached || this.accepted;
   }
 
-  /** @internal */
-  _joined(now: number): void {
+  /** @internal The server has accepted a join, to the incarnation `ri` of the room when its reply names one. */
+  _joined(ri: string | undefined, now: number): void {
     this.attached = true;
     this.placeLost = false;
     this.joinedOnce = true;
     this.rejoinDelay = this.settings.reconnectDelayMs;
     this.nextRejoinAt = undefined;
-    this.engine.expectBaseline(now);
+    this.incarnation = ri ?? this.incarnation;
+    this.engine.expectBaseline(now, ri);
     // What waited for the room goes out now, under its original command ids.
     this.client._sendWaitingCommands(this.key);
     if (this.syncOnceJoined) {
@@ -1289,13 +1369,14 @@ export class Room<TView = unknown> {
 
       const reply = await this.client.request("join", this.key, "sys/join", { create: false, data: this.joinData, ...place });
       if (reply.status === "ok") {
-        this._joined(Date.now());
+        this._joined(reply.ri, Date.now());
       } else if (reply.code === "room-not-found") {
         this._close("lost", undefined, true);
-      } else if (reply.status === "rejected" || reply.code === "not-member") {
+      } else if ((reply.status === "rejected" && !isPassingLimit(reply)) || reply.code === "not-member") {
         this._close("removed", reply.reason, true);
       } else {
-        // "unavailable" and the like: the room could not be reached just now (a silo is recovering, say).
+        // "unavailable" and the like: the room could not be reached just now (a silo is recovering, say), or the client
+        // joined too many rooms at once for the gateway's limit.
         this.retryRejoinLater();
       }
     } catch (error) {
@@ -1381,7 +1462,10 @@ export class Room<TView = unknown> {
       const reply = await this.client.request("sync", this.key, "sys/sync", { ri: position.ri, se: position.se, seq: this.engine.ready ? position.seq : -1, h: position.h }, 5_000);
       if (reply.status === "ok") {
         if (reply.code === "in-sync") this.apply(this.engine.confirmInSync(Date.now()));
-        else if (reply.code === "resynced") this.apply(this.engine.confirmResynced({ ri: reply.ri, se: reply.se, at: reply.at }, Date.now()));
+        else if (reply.code === "resynced") {
+          this.incarnation = reply.ri ?? this.incarnation;
+          this.apply(this.engine.confirmResynced({ ri: reply.ri, se: reply.se, at: reply.at }, Date.now()));
+        }
       } else if (reply.code === "room-not-found") {
         this._close("lost", undefined, true);
       } else if (reply.code === "not-member") {
@@ -1411,6 +1495,8 @@ export class Room<TView = unknown> {
         // Pages of history asked for without a position end before what the app has been given: after a first
         // snapshot, a new incarnation or a gap, that is where this snapshot's events begin.
         if (this.pageIncarnation !== snapshot.ri || action.historyGap) {
+          // Not for the incarnation the app is shown already: a late snapshot of it does not say where the client is.
+          if (this.pageIncarnation !== snapshot.ri) this.incarnation = snapshot.ri;
           this.pageResets++;
           this.pageIncarnation = snapshot.ri;
           this.pageBefore = action.replayed[0]?.h ?? (typeof snapshot.h === "number" ? snapshot.h : 0) + 1;
@@ -1478,13 +1564,14 @@ export class Room<TView = unknown> {
     for (const handler of [...this.anyHandlers]) handler(name, data, meta);
   }
 
-  private interpret(reply: ReplyEnvelope): unknown {
-    if (reply.status === "error") {
-      if (reply.code === "room-not-found" || reply.code === "stale-room") this._close("lost", undefined, true);
-      else if (reply.code === "not-member") this._close("removed", undefined, true);
-    }
-
-    return interpret(reply);
+  /** Closes the room when the reply to a command for the incarnation `ri` says that it is gone. */
+  private endIfGone(reply: ReplyEnvelope, ri: string | undefined): void {
+    if (reply.status !== "error") return;
+    if (reply.code === "room-not-found") this._close("lost", undefined, true);
+    // A command can wait while its room is created anew. The reply then speaks of a room this client has left behind,
+    // and not of the one it is in. The snapshot of that one may be on its way still, or lost.
+    else if (reply.code === "stale-room" && ri === this.incarnation) this._close("lost", undefined, true);
+    else if (reply.code === "not-member") this._close("removed", undefined, true);
   }
 
   private ensureOpen(): void {
@@ -1497,6 +1584,11 @@ function queueIsFull(): NotSentError {
   return new NotSentError(`${maxUnsent} messages are waiting for the connection already. This one was not sent.`);
 }
 
+/** The error of a request that may have run. The refusal of one of its copies, if any, is the cause. */
+function outcomeUnknown(pending: Pending): OutcomeUnknownError {
+  return new OutcomeUnknownError(pending.cmd, pending.refusal && { cause: errorOf(pending.refusal) });
+}
+
 /** The least a member takes in a message: 20 bytes and the texts, in any format. */
 function sizeOf(member: Member): number {
   return 20 + member.player.length + (member.role?.length ?? 0);
@@ -1504,8 +1596,12 @@ function sizeOf(member: Member): number {
 
 function interpret(reply: ReplyEnvelope): unknown {
   if (reply.status === "ok") return reply.d;
-  if (reply.status === "rejected") throw new RejectedError(reply.code ?? "rejected", reply.reason);
-  throw new RoomError(reply.code ?? "error", reply.reason);
+  throw errorOf(reply);
+}
+
+function errorOf(reply: ReplyEnvelope): RejectedError | RoomError {
+  if (reply.status === "rejected") return new RejectedError(reply.code ?? "rejected", reply.reason);
+  return new RoomError(reply.code ?? "error", reply.reason);
 }
 
 function newId(): string {

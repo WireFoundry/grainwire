@@ -105,7 +105,7 @@ public class OrderingEngineTests
     public void Asks_for_a_sync_when_the_first_snapshot_never_arrives()
     {
         OrderingEngine engine = new(s_options, 0);
-        engine.ExpectBaseline(0);
+        engine.ExpectBaseline(null, 0);
         Assert.Empty(engine.Tick(100));
         Assert.Equal("sync", Seqs(engine.Tick(300)));
         Assert.False(engine.Ready);
@@ -534,7 +534,7 @@ public class OrderingEngineTests
             Simulation simulation = new();
 
             // The join: its snapshot may be lost like anything else.
-            simulation._engine.ExpectBaseline(0);
+            simulation._engine.ExpectBaseline(null, 0);
             simulation.Transmit(Snapshot(0), steps[0], 5);
 
             foreach (Step step in steps)

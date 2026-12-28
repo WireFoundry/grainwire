@@ -233,7 +233,8 @@ class OrderingEngine:
 
         If that very snapshot was refused because it belongs to a stream the client had left, the client was wrong about
         which of the two streams is over (it had followed a late snapshot of an epoch it had never seen), and the
-        snapshot is applied after all.
+        snapshot is applied after all. A snapshot of an incarnation the client does not follow yet was lost: the
+        client asks for it again soon.
         """
         # That a refused snapshot arrived after the sync was sent does not make it the answer: the answer can be lost,
         # and a late snapshot of the stream that really is over can arrive in its place. So it has to be the snapshot
@@ -241,6 +242,7 @@ class OrderingEngine:
         # arrive is kept.
         refused = self._refused
         if refused is None or (refused.ri, refused.se, refused.at) != (ri, se, at):
+            self.expect_baseline(now, ri)
             return []
         if self._could_hide_kept_events(refused):
             # The sync named no place, since the client has seen no kept event. The next one does, and tick sends it.
