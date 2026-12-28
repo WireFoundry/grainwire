@@ -2,7 +2,7 @@ namespace GrainWire.Internal;
 
 /// <summary>
 /// The process's side of the subscriptions to rooms' events: gives each its number, brings it what is meant for it, and
-/// knows which confirmations can be trusted. It calls no room and knows no clock and no limits.
+/// knows which confirmations can be trusted. It calls no room and knows no clock.
 /// </summary>
 /// <remarks>
 /// A subscription is pending until the room's confirmation has arrived. What arrives before it can mean that the room does
@@ -10,12 +10,79 @@ namespace GrainWire.Internal;
 /// number. So a subscription that is given to the app was registered after everything the process had heard of the room.
 /// </remarks>
 /// <param name="serializer">Reads the payloads.</param>
-internal sealed class RoomEventReaders(IRoomSerializer serializer)
+/// <param name="ended">
+/// Called once for each subscription, when it has ended and is not here any more, with its number and whether the room had
+/// confirmed it. It must not block or throw.
+/// </param>
+internal sealed class RoomEventReaders(IRoomSerializer serializer, Action<RoomEventSubscription, long, bool>? ended = null)
 {
+    private readonly WaitingPayloads _waiting = new();
+
     // Guards the fields below. No subscription is called while it is held: its end comes back here.
     private readonly Lock _lock = new();
-    private readonly Dictionary<long, Reader> _readers = [];
+
+    // The subscriptions that have not ended, by room and incarnation and then by number. A room without one has no entry.
+    private readonly Dictionary<(RoomAddress Room, string Incarnation), Dictionary<long, Reader>> _rooms = [];
+    private int _count;
     private long _last;
+
+    /// <summary>How many subscriptions have not ended, those that wait for their confirmation included.</summary>
+    public int Count
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _count;
+            }
+        }
+    }
+
+    /// <summary>The subscriptions that have not ended, those that wait for their confirmation included.</summary>
+    public List<RoomEventSubscription> All
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return [.. _rooms.Values.SelectMany(readers => readers.Values).Select(reader => reader.Subscription)];
+            }
+        }
+    }
+
+    /// <summary>How many confirmed subscriptions there are to rooms of each type that has one.</summary>
+    public Dictionary<string, int> ConfirmedByRoomType
+    {
+        get
+        {
+            Dictionary<string, int> confirmed = new(StringComparer.Ordinal);
+            lock (_lock)
+            {
+                foreach (((RoomAddress room, _), Dictionary<long, Reader> readers) in _rooms)
+                {
+                    int count = readers.Values.Count(reader => reader.Confirmed);
+                    if (count > 0)
+                    {
+                        confirmed[room.Type] = confirmed.GetValueOrDefault(room.Type) + count;
+                    }
+                }
+            }
+
+            return confirmed;
+        }
+    }
+
+    /// <summary>Whether there is a subscription to an incarnation of a room that has not ended.</summary>
+    /// <param name="room">The room.</param>
+    /// <param name="incarnation">The room's incarnation.</param>
+    /// <returns>True when there is one, confirmed or not.</returns>
+    public bool Has(RoomAddress room, string incarnation)
+    {
+        lock (_lock)
+        {
+            return _rooms.ContainsKey((room, incarnation));
+        }
+    }
 
     /// <summary>
     /// Makes a pending subscription. From now on it gets what a batch has for its number, also before it is confirmed.
@@ -29,8 +96,14 @@ internal sealed class RoomEventReaders(IRoomSerializer serializer)
         lock (_lock)
         {
             long number = ++_last;
-            RoomEventSubscription subscription = new(room, incarnation, topic, serializer, _ => Remove(number));
-            _readers.Add(number, new Reader(subscription));
+            RoomEventSubscription subscription = new(room, incarnation, topic, serializer, _waiting, it => Remove(it, number));
+            if (!_rooms.TryGetValue((room, incarnation), out Dictionary<long, Reader>? readers))
+            {
+                _rooms[(room, incarnation)] = readers = [];
+            }
+
+            readers.Add(number, new Reader(subscription));
+            _count++;
             return (number, subscription);
         }
     }
@@ -38,17 +111,17 @@ internal sealed class RoomEventReaders(IRoomSerializer serializer)
     /// <summary>
     /// Takes the room's confirmation of a pending subscription.
     /// </summary>
+    /// <param name="subscription">The subscription.</param>
     /// <param name="number">Its number.</param>
     /// <returns>
     /// True when the app can have the subscription; it may have ended meanwhile, and then says so. False when the
     /// confirmation is out of date: the subscription is given up, and the process has to subscribe again.
     /// </returns>
-    public bool Confirm(long number)
+    public bool Confirm(RoomEventSubscription subscription, long number)
     {
-        RoomEventSubscription outdated;
         lock (_lock)
         {
-            if (!_readers.TryGetValue(number, out Reader? reader))
+            if (Reading(subscription.Room, subscription.Incarnation, number) is not { } reader)
             {
                 return true;
             }
@@ -58,11 +131,9 @@ internal sealed class RoomEventReaders(IRoomSerializer serializer)
                 reader.Confirmed = true;
                 return true;
             }
-
-            outdated = reader.Subscription;
         }
 
-        outdated.Finish(RoomEventsEnd.Disposed);
+        subscription.Finish(RoomEventsEnd.Disposed);
         return false;
     }
 
@@ -79,9 +150,9 @@ internal sealed class RoomEventReaders(IRoomSerializer serializer)
         lock (_lock)
         {
             request.UpTo = _last;
-            foreach ((long number, Reader reader) in _readers)
+            if (_rooms.TryGetValue((room, incarnation), out Dictionary<long, Reader>? readers))
             {
-                if (reader.Subscription.Room == room && reader.Subscription.Incarnation == incarnation)
+                foreach ((long number, Reader reader) in readers)
                 {
                     (reader.Confirmed ? request.Numbers : request.Pending).Add(number);
                 }
@@ -94,18 +165,50 @@ internal sealed class RoomEventReaders(IRoomSerializer serializer)
     /// <summary>
     /// Takes the room's answer to a renewal.
     /// </summary>
+    /// <param name="room">The room.</param>
     /// <param name="request">The renewal.</param>
     /// <param name="reply">The answer.</param>
-    public void Renewed(RoomEventRenewRequest request, RoomEventRenewReply reply)
+    public void Renewed(RoomAddress room, RoomEventRenewRequest request, RoomEventRenewReply reply)
     {
         HashSet<long> missing = reply.RoomExists ? [.. reply.Unknown] : [.. request.Numbers, .. request.Pending];
 
         // Confirmed before the renewal was made, so registered before the room answered it: it was lost.
-        End(request.Numbers.Where(missing.Contains), reply.RoomExists ? RoomEventsEnd.Interrupted : RoomEventsEnd.RoomClosed);
+        End(room, request.Incarnation, request.Numbers.Where(missing.Contains), reply.RoomExists ? RoomEventsEnd.Interrupted : RoomEventsEnd.RoomClosed);
 
         // Pending then. One that was confirmed since may have been registered after the room answered, so the answer says
         // nothing about it. The next renewal lists it as confirmed and finds out.
-        Doubt(request.Pending.Where(missing.Contains));
+        Doubt(room, request.Incarnation, request.Pending.Where(missing.Contains));
+    }
+
+    /// <summary>
+    /// Gives up what the room is not known to have any more, because it has not answered for a whole lease: the confirmed
+    /// ones are to end, and no confirmation still on its way counts.
+    /// </summary>
+    /// <param name="room">The room.</param>
+    /// <param name="incarnation">The room's incarnation.</param>
+    /// <returns>The confirmed ones, for the caller to end once it holds no lock.</returns>
+    public List<RoomEventSubscription> Lose(RoomAddress room, string incarnation)
+    {
+        List<RoomEventSubscription> confirmed = [];
+        lock (_lock)
+        {
+            if (_rooms.TryGetValue((room, incarnation), out Dictionary<long, Reader>? readers))
+            {
+                foreach (Reader reader in readers.Values)
+                {
+                    if (reader.Confirmed)
+                    {
+                        confirmed.Add(reader.Subscription);
+                    }
+                    else
+                    {
+                        reader.Doubtful = true;
+                    }
+                }
+            }
+        }
+
+        return confirmed;
     }
 
     /// <summary>
@@ -119,25 +222,30 @@ internal sealed class RoomEventReaders(IRoomSerializer serializer)
         {
             foreach (long number in item.Numbers)
             {
-                Find(number)?.Offer(item.Name, item.Data);
+                Find(batch.Room, batch.Incarnation, number)?.Offer(item.Name, item.Data);
             }
         }
 
         if (batch.End is { } end)
         {
-            Doubt(batch.Ended);
-            End(batch.Ended, end);
+            Doubt(batch.Room, batch.Incarnation, batch.Ended);
+            End(batch.Room, batch.Incarnation, batch.Ended, end);
         }
     }
 
-    /// <summary>Marks those that are still pending: their confirmation is worth nothing.</summary>
-    private void Doubt(IEnumerable<long> numbers)
+    /// <summary>
+    /// Marks those that are still pending: their confirmation is worth nothing.
+    /// </summary>
+    /// <param name="room">The room.</param>
+    /// <param name="incarnation">The room's incarnation.</param>
+    /// <param name="numbers">Their numbers. One that is confirmed or not here is passed over.</param>
+    public void Doubt(RoomAddress room, string incarnation, IEnumerable<long> numbers)
     {
         lock (_lock)
         {
             foreach (long number in numbers)
             {
-                if (_readers.TryGetValue(number, out Reader? reader) && !reader.Confirmed)
+                if (Reading(room, incarnation, number) is { Confirmed: false } reader)
                 {
                     reader.Doubtful = true;
                 }
@@ -146,14 +254,14 @@ internal sealed class RoomEventReaders(IRoomSerializer serializer)
     }
 
     /// <summary>Ends those that are confirmed.</summary>
-    private void End(IEnumerable<long> numbers, RoomEventsEnd end)
+    private void End(RoomAddress room, string incarnation, IEnumerable<long> numbers, RoomEventsEnd end)
     {
         List<RoomEventSubscription> ending = [];
         lock (_lock)
         {
             foreach (long number in numbers)
             {
-                if (_readers.TryGetValue(number, out Reader? reader) && reader.Confirmed)
+                if (Reading(room, incarnation, number) is { Confirmed: true } reader)
                 {
                     ending.Add(reader.Subscription);
                 }
@@ -166,20 +274,37 @@ internal sealed class RoomEventReaders(IRoomSerializer serializer)
         }
     }
 
-    private RoomEventSubscription? Find(long number)
+    private RoomEventSubscription? Find(RoomAddress room, string incarnation, long number)
     {
         lock (_lock)
         {
-            return _readers.TryGetValue(number, out Reader? reader) ? reader.Subscription : null;
+            return Reading(room, incarnation, number)?.Subscription;
         }
     }
 
-    private void Remove(long number)
+    // Called with the lock held.
+    private Reader? Reading(RoomAddress room, string incarnation, long number) =>
+        _rooms.TryGetValue((room, incarnation), out Dictionary<long, Reader>? readers) ? readers.GetValueOrDefault(number) : null;
+
+    private void Remove(RoomEventSubscription subscription, long number)
     {
+        Reader? reader;
         lock (_lock)
         {
-            _readers.Remove(number);
+            (RoomAddress, string) key = (subscription.Room, subscription.Incarnation);
+            if (!_rooms.TryGetValue(key, out Dictionary<long, Reader>? readers) || !readers.Remove(number, out reader))
+            {
+                return;
+            }
+
+            _count--;
+            if (readers.Count == 0)
+            {
+                _rooms.Remove(key);
+            }
         }
+
+        ended?.Invoke(subscription, number, reader.Confirmed);
     }
 
     /// <summary>A subscription that has not ended.</summary>

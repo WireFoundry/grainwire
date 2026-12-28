@@ -585,7 +585,7 @@ silo.AddGrainWire(gw => gw
 | `MaxMembers` | 1000 | |
 | `StorageProvider` | none | Name of an Orleans grain storage provider. Without it the room lives in memory only. |
 | `Rollback` | `Copy` | `None` skips the copy. Only for large state whose handlers check everything before changing anything. |
-| `LeaseTimeout` | 25 s | A gateway that has not been heard from for this long is treated as gone. |
+| `LeaseTimeout` | 25 s | A gateway that has not been heard from for this long is treated as gone, and so is a process that listens to the room's [events for the server](api-reference.md#events-for-the-server). |
 | `DedupCapacity` / `DedupWindow` | 16,384 / 10 min | How many command ids the room remembers in all, and for how long, for safe retries. |
 | `History.MaxEvents` | 1,000 | How many kept events can be read. See [How much is kept](#how-much-is-kept). |
 | `History.MaxBytes` | 1 MiB | How many payload bytes of kept events are held. |

@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using GrainWire.Internal;
 
 namespace GrainWire;
 
@@ -19,6 +20,7 @@ public sealed class RoomEventSubscription : IAsyncDisposable
     internal const int MaxWaitingBytes = 256 * 1024;
 
     private readonly IRoomSerializer _serializer;
+    private readonly WaitingPayloads _all;
     private readonly Action<RoomEventSubscription> _ended;
 
     // Guards everything below. Nothing is called and nothing is awaited while it is held.
@@ -38,17 +40,20 @@ public sealed class RoomEventSubscription : IAsyncDisposable
     /// <param name="incarnation">The room's incarnation.</param>
     /// <param name="topic">The topic.</param>
     /// <param name="serializer">Reads the payloads.</param>
+    /// <param name="all">What waits in all subscriptions of the process.</param>
     /// <param name="ended">
     /// Called once, when the subscription has ended for whatever reason, so that its registration can be removed. It
     /// must not block or throw.
     /// </param>
     internal RoomEventSubscription(
-        RoomAddress room, string incarnation, string topic, IRoomSerializer serializer, Action<RoomEventSubscription> ended)
+        RoomAddress room, string incarnation, string topic, IRoomSerializer serializer, WaitingPayloads all,
+        Action<RoomEventSubscription> ended)
     {
         Room = room;
         Incarnation = incarnation;
         Topic = topic;
         _serializer = serializer;
+        _all = all;
         _ended = ended;
     }
 
@@ -81,6 +86,11 @@ public sealed class RoomEventSubscription : IAsyncDisposable
             }
         }
     }
+
+    /// <summary>
+    /// How many events an overflow threw away: the one that did not fit and those that waited. 0 for any other end.
+    /// </summary>
+    internal int Overflowed { get; private set; }
 
     /// <summary>
     /// Reads the events as they come, until the subscription ends.
@@ -156,7 +166,8 @@ public sealed class RoomEventSubscription : IAsyncDisposable
                 return false;
             }
 
-            fits = _waiting.Count < MaxWaitingEvents && bytes <= MaxWaitingBytes - _waitingBytes;
+            // The process's share last: what it takes there is given back only by a subscription that keeps the event.
+            fits = _waiting.Count < MaxWaitingEvents && bytes <= MaxWaitingBytes - _waitingBytes && _all.TryTake(bytes);
             if (fits)
             {
                 _waiting.Enqueue((new RoomServerEvent(Room, Incarnation, Topic, name, new RoomPayload(data, _serializer)), bytes));
@@ -165,7 +176,8 @@ public sealed class RoomEventSubscription : IAsyncDisposable
             else
             {
                 // In the same step as the refusal, so that no reader ever gets a later event with this one missing.
-                _end = RoomEventsEnd.Overflow;
+                EndWith(RoomEventsEnd.Overflow);
+                Overflowed = _waiting.Count + 1;
                 DropWaiting();
             }
 
@@ -194,7 +206,11 @@ public sealed class RoomEventSubscription : IAsyncDisposable
         lock (_lock)
         {
             first = _end is null;
-            _end ??= end;
+            if (first)
+            {
+                EndWith(end);
+            }
+
             if (end is RoomEventsEnd.Disposed || (first && end is RoomEventsEnd.Overflow))
             {
                 DropWaiting();
@@ -210,7 +226,16 @@ public sealed class RoomEventSubscription : IAsyncDisposable
         }
     }
 
-    // Both are called with the lock held.
+    // These are called with the lock held.
+
+    // What still waits counts for the process no longer, whether or not the app ever reads it: nothing is added to it, and
+    // an app that forgets an ended subscription must not take its share from the others for good.
+    private void EndWith(RoomEventsEnd end)
+    {
+        _end = end;
+        _all.Return(_waitingBytes);
+    }
+
     private void DropWaiting()
     {
         _waiting.Clear();
@@ -239,6 +264,11 @@ public sealed class RoomEventSubscription : IAsyncDisposable
                 if (_waiting.TryDequeue(out (RoomServerEvent Event, int Bytes) next))
                 {
                     _waitingBytes -= next.Bytes;
+                    if (_end is null)
+                    {
+                        _all.Return(next.Bytes);
+                    }
+
                     return next.Event;
                 }
 

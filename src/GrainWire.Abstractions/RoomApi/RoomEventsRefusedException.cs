@@ -8,6 +8,9 @@ namespace GrainWire;
 /// <param name="reason">Why, for a person.</param>
 public sealed class RoomEventsRefusedException(string code, string reason) : Exception(reason)
 {
+    /// <summary>The <see cref="Code"/> when a limit is reached.</summary>
+    internal const string TooManySubscriptions = "too-many-subscriptions";
+
     /// <summary>
     /// <c>room-not-found</c>: no room is at the address. <c>stale-room</c>: the room there has another incarnation.
     /// <c>too-many-subscriptions</c>: the room or this process has as many as it takes.

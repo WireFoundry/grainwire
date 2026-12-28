@@ -10,6 +10,7 @@ internal sealed class RoomTable
 {
     private readonly ConcurrentDictionary<GrainId, RoomSummary> _rooms = new();
     private readonly ConcurrentDictionary<string, CommandCounts> _byCommand = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, ListenerCounts> _listeners = new(StringComparer.Ordinal);
     private long _commands;
     private long _rejections;
     private long _problems;
@@ -34,6 +35,32 @@ internal sealed class RoomTable
     /// <returns>The counters; they stay when the type has no rooms.</returns>
     public CommandCounts CommandsOf(string roomType, IReadOnlyCollection<string> commands) =>
         _byCommand.GetOrAdd(roomType, static (type, names) => new CommandCounts(type, names), commands);
+
+    /// <summary>
+    /// The processes that listen to the events for server code of this silo's rooms, and their subscriptions, by room type,
+    /// in no order. A process that listens to two rooms counts twice. A type stays, with zeros, when nobody listens any more.
+    /// </summary>
+    public IEnumerable<(string RoomType, long Processes, long Subscriptions)> Listeners =>
+        _listeners.Select(static entry => (entry.Key, Interlocked.Read(ref entry.Value.Processes), Interlocked.Read(ref entry.Value.Subscriptions)));
+
+    /// <summary>
+    /// Adds what has changed in a room to the counts of listeners. Not in the room's summary: rooms nobody listens to, which
+    /// are most of them, would pay for it.
+    /// </summary>
+    /// <param name="roomType">The room type name.</param>
+    /// <param name="processes">How many more processes listen to the room; negative when fewer do.</param>
+    /// <param name="subscriptions">How many more subscriptions the room has; negative when there are fewer.</param>
+    public void CountListeners(string roomType, int processes, int subscriptions)
+    {
+        if (processes == 0 && subscriptions == 0)
+        {
+            return;
+        }
+
+        ListenerCounts counts = _listeners.GetOrAdd(roomType, static _ => new ListenerCounts());
+        Interlocked.Add(ref counts.Processes, processes);
+        Interlocked.Add(ref counts.Subscriptions, subscriptions);
+    }
 
     /// <summary>All the summaries now in the table. Each one is read whole; the set may change while it is read.</summary>
     public IEnumerable<RoomSummary> Rooms
@@ -143,4 +170,10 @@ internal sealed class RoomTable
     /// <param name="summary">The summary, or null when the room is not in the table.</param>
     /// <returns>Whether the room is in the table.</returns>
     public bool TryGet(GrainId id, out RoomSummary? summary) => _rooms.TryGetValue(id, out summary);
+
+    private sealed class ListenerCounts
+    {
+        public long Processes;
+        public long Subscriptions;
+    }
 }

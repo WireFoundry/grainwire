@@ -2,30 +2,63 @@ namespace GrainWire.Internal;
 
 /// <summary>
 /// The room's side of the subscriptions to its events for server code: which process has which number for which topic.
-/// It decides who gets an event and what a renewal keeps. It sends nothing, and knows no clock and no limits: the room
-/// does that. Not safe for concurrent use, as everything in a room.
+/// It decides who gets an event, what a renewal keeps and whose lease has run out. It sends nothing: the room does that. Not
+/// safe for concurrent use, as everything in a room.
 /// </summary>
-internal sealed class RoomEventRegistrations
+/// <param name="room">The room.</param>
+/// <param name="incarnation">
+/// The incarnation all of them are for. Kept here, since the room's record can be another one by the time they end.
+/// </param>
+/// <param name="time">The room's clock.</param>
+internal sealed class RoomEventRegistrations(RoomAddress room, string incarnation, TimeProvider time)
 {
+    /// <summary>The most processes that listen to one room.</summary>
+    internal const int MaxProcesses = 64;
+
+    /// <summary>The most subscriptions to one room.</summary>
+    internal const int MaxSubscriptions = 4_096;
+
     private readonly Dictionary<string, Listener> _listeners = new(StringComparer.Ordinal);
 
+    /// <summary>The incarnation of the room the subscriptions are for.</summary>
+    public string Incarnation => incarnation;
+
+    /// <summary>How many processes listen.</summary>
+    public int Processes => _listeners.Count;
+
+    /// <summary>How many subscriptions they have together.</summary>
+    public int Subscriptions { get; private set; }
+
+    /// <summary>What the room has counted of them in the silo's totals. For the room alone.</summary>
+    public (int Processes, int Subscriptions) Counted { get; set; }
+
     /// <summary>
-    /// Registers a subscription. A number that is registered already stays as it is.
+    /// Registers a subscription, and renews the lease of its process. A number that is registered already stays as it is.
     /// </summary>
     /// <param name="request">Who subscribes, and to what.</param>
-    public void Add(RoomEventSubscribeRequest request)
+    /// <returns>False when the room has as many processes or subscriptions as it takes: nothing has changed then.</returns>
+    public bool TryAdd(RoomEventSubscribeRequest request)
     {
-        if (!_listeners.TryGetValue(request.Process.Id, out Listener? listener))
+        bool known = _listeners.TryGetValue(request.Process.Id, out Listener? listener);
+        if (listener?.Topics.ContainsKey(request.Number) != true)
         {
-            _listeners[request.Process.Id] = listener = new Listener();
+            if (Subscriptions >= MaxSubscriptions || (!known && _listeners.Count >= MaxProcesses))
+            {
+                return false;
+            }
+
+            _listeners[request.Process.Id] = listener ??= new Listener();
+            listener.Topics.Add(request.Number, request.Topic);
+            Subscriptions++;
         }
 
-        listener.Observer = request.Process.Observer;
-        listener.Topics.TryAdd(request.Number, request.Topic);
+        Heard(listener, request.Process);
+        return true;
     }
 
     /// <summary>
-    /// Takes a renewal: refreshes the process's observer and removes what the process has given up. Registers nothing.
+    /// Takes a renewal: renews the process's lease, refreshes its observer and removes what it has given up. Registers
+    /// nothing.
     /// </summary>
     /// <param name="request">The subscriptions the process has, and those it waits for.</param>
     /// <returns>The numbers of the request that are not registered.</returns>
@@ -36,7 +69,7 @@ internal sealed class RoomEventRegistrations
             return [.. request.Numbers, .. request.Pending];
         }
 
-        listener.Observer = request.Process.Observer;
+        Heard(listener, request.Process);
         HashSet<long> kept = [.. request.Numbers, .. request.Pending];
         foreach (long number in listener.Topics.Keys.Where(number => number <= request.UpTo && !kept.Contains(number)).ToList())
         {
@@ -53,8 +86,28 @@ internal sealed class RoomEventRegistrations
     /// <param name="number">Its number.</param>
     public void Remove(string processId, long number)
     {
-        if (_listeners.TryGetValue(processId, out Listener? listener) && listener.Topics.Remove(number) && listener.Topics.Count == 0)
+        if (!_listeners.TryGetValue(processId, out Listener? listener) || !listener.Topics.Remove(number))
         {
+            return;
+        }
+
+        Subscriptions--;
+        if (listener.Topics.Count == 0)
+        {
+            _listeners.Remove(processId);
+        }
+    }
+
+    /// <summary>
+    /// Forgets the processes that have not been heard from for longer than the lease. They are not told: one that is still
+    /// there learns it with its next renewal.
+    /// </summary>
+    /// <param name="lease">The lease.</param>
+    public void DropExpired(TimeSpan lease)
+    {
+        foreach ((string processId, Listener listener) in _listeners.Where(entry => time.GetElapsedTime(entry.Value.HeardAt) > lease).ToList())
+        {
+            Subscriptions -= listener.Topics.Count;
             _listeners.Remove(processId);
         }
     }
@@ -62,12 +115,10 @@ internal sealed class RoomEventRegistrations
     /// <summary>
     /// Addresses the events of one operation to the subscriptions that are registered now.
     /// </summary>
-    /// <param name="room">The room.</param>
-    /// <param name="incarnation">Its incarnation.</param>
     /// <param name="events">The events, in the order in which the room sent them.</param>
     /// <returns>One batch for each process with a subscription to one of the topics.</returns>
     public List<(IRoomEventObserver Observer, RoomEventBatch Batch)> Address(
-        RoomAddress room, string incarnation, IReadOnlyList<(string Topic, string Name, byte[]? Data)> events)
+        IReadOnlyList<(string Topic, string Name, byte[]? Data)> events)
     {
         List<(IRoomEventObserver, RoomEventBatch)> batches = [];
         foreach (Listener listener in _listeners.Values)
@@ -90,11 +141,9 @@ internal sealed class RoomEventRegistrations
     /// <summary>
     /// Removes every subscription, because the room closes or is deactivated.
     /// </summary>
-    /// <param name="room">The room.</param>
-    /// <param name="incarnation">Its incarnation.</param>
     /// <param name="end">Why they end.</param>
     /// <returns>The notice for each process, which names the subscriptions it had.</returns>
-    public List<(IRoomEventObserver Observer, RoomEventBatch Batch)> EndAll(RoomAddress room, string incarnation, RoomEventsEnd end)
+    public List<(IRoomEventObserver Observer, RoomEventBatch Batch)> EndAll(RoomEventsEnd end)
     {
         List<(IRoomEventObserver, RoomEventBatch)> notices =
         [
@@ -102,13 +151,24 @@ internal sealed class RoomEventRegistrations
                 new RoomEventBatch { Room = room, Incarnation = incarnation, End = end, Ended = [.. listener.Topics.Keys] })),
         ];
         _listeners.Clear();
+        Subscriptions = 0;
         return notices;
+    }
+
+    private void Heard(Listener listener, RoomEventProcess process)
+    {
+        listener.Observer = process.Observer;
+        listener.HeardAt = time.GetTimestamp();
     }
 
     /// <summary>A process with at least one subscription to the room.</summary>
     private sealed class Listener
     {
         public IRoomEventObserver Observer = null!;
+
+        // When the process last subscribed or renewed, as a timestamp of the clock: a change of the time of day neither
+        // ends a lease nor makes it longer.
+        public long HeardAt;
 
         // The topic of each registered number.
         public readonly Dictionary<long, string> Topics = [];

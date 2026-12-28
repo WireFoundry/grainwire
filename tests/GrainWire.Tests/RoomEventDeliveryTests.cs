@@ -19,7 +19,9 @@ public class RoomEventDeliveryTests
     private readonly RoomEventReaders _process = new(new JsonRoomSerializer());
 
     // The room's memory. A test that lets the room start again puts a new one here.
-    private RoomEventRegistrations _registrations = new();
+    private RoomEventRegistrations _registrations = NewActivation();
+
+    private static RoomEventRegistrations NewActivation() => new(s_room, Incarnation, TimeProvider.System);
 
     private static RoomEventSubscribeRequest Request(long number, string topic = "task-1", RoomEventProcess? process = null) =>
         new() { Process = process ?? s_process, Incarnation = Incarnation, Topic = topic, Number = number };
@@ -28,14 +30,14 @@ public class RoomEventDeliveryTests
     private (long Number, RoomEventSubscription Subscription) Subscribed(string topic = "task-1")
     {
         (long number, RoomEventSubscription subscription) = _process.Add(s_room, Incarnation, topic);
-        _registrations.Add(Request(number, topic));
-        Assert.True(_process.Confirm(number));
+        Assert.True(_registrations.TryAdd(Request(number, topic)));
+        Assert.True(_process.Confirm(subscription, number));
         return (number, subscription);
     }
 
     /// <summary>What the room sends for one event, or null when nobody listens to its topic.</summary>
     private RoomEventBatch? Send(int revision, string topic = "task-1") =>
-        _registrations.Address(s_room, Incarnation, [(topic, "changed", new JsonRoomSerializer().Serialize(revision))])
+        _registrations.Address([(topic, "changed", new JsonRoomSerializer().Serialize(revision))])
             .Select(sent => sent.Batch).SingleOrDefault();
 
     private void SendNow(int revision, string topic = "task-1")
@@ -99,8 +101,8 @@ public class RoomEventDeliveryTests
     public async Task A_late_end_from_an_earlier_activation_ends_the_subscriptions_it_had_and_leaves_a_later_one_alone(RoomEventsEnd end)
     {
         (_, RoomEventSubscription first) = Subscribed();
-        RoomEventBatch late = _registrations.EndAll(s_room, Incarnation, end).Single().Batch;
-        _registrations = new RoomEventRegistrations();
+        RoomEventBatch late = _registrations.EndAll(end).Single().Batch;
+        _registrations = NewActivation();
         (_, RoomEventSubscription second) = Subscribed();
 
         _process.Deliver(late);
@@ -117,7 +119,7 @@ public class RoomEventDeliveryTests
         (long one, RoomEventSubscription first) = Subscribed();
         (long two, RoomEventSubscription second) = Subscribed();
         (_, RoomEventSubscription other) = Subscribed("task-2");
-        _registrations.Add(Request(1, "task-3", new RoomEventProcess { Id = "p2" }));
+        Assert.True(_registrations.TryAdd(Request(1, "task-3", new RoomEventProcess { Id = "p2" })));
 
         RoomEventBatch batch = Send(1)!;
         Assert.Equal([one, two], batch.Items.Single().Numbers.Order());
@@ -136,7 +138,7 @@ public class RoomEventDeliveryTests
     {
         (long one, _) = Subscribed();
         (long two, RoomEventSubscription second) = _process.Add(s_room, Incarnation, "task-1");
-        _registrations.Add(Request(two));
+        Assert.True(_registrations.TryAdd(Request(two)));
 
         RoomEventRenewRequest renewal = Renewal();
         Assert.Equal([one], renewal.Numbers);
@@ -144,9 +146,9 @@ public class RoomEventDeliveryTests
         Assert.Equal(two, renewal.UpTo);
         RoomEventRenewReply answer = Answer(renewal);
         Assert.Empty(answer.Unknown);
-        _process.Renewed(renewal, answer);
+        _process.Renewed(s_room, renewal, answer);
 
-        Assert.True(_process.Confirm(two));
+        Assert.True(_process.Confirm(second, two));
         SendNow(1);
         Assert.Equal([1], await Received(second));
     }
@@ -159,12 +161,12 @@ public class RoomEventDeliveryTests
         RoomEventRenewRequest renewal = Renewal();
         RoomEventRenewReply answer = Answer(renewal);
         Assert.Equal([two], answer.Unknown);
-        _registrations.Add(Request(two));
+        Assert.True(_registrations.TryAdd(Request(two)));
 
-        _process.Renewed(renewal, answer);
+        _process.Renewed(s_room, renewal, answer);
 
         // It cannot tell this from a room that has lost the subscription, so it takes another number.
-        Assert.False(_process.Confirm(two));
+        Assert.False(_process.Confirm(second, two));
         Assert.Equal(RoomEventsEnd.Disposed, second.End);
         (_, RoomEventSubscription third) = Subscribed();
         SendNow(1);
@@ -183,15 +185,15 @@ public class RoomEventDeliveryTests
         (long two, RoomEventSubscription second) = _process.Add(s_room, Incarnation, "task-1");
         RoomEventRenewRequest renewal = Renewal();
         RoomEventRenewReply answer = Answer(renewal);
-        _registrations.Add(Request(two));
-        Assert.True(_process.Confirm(two));
+        Assert.True(_registrations.TryAdd(Request(two)));
+        Assert.True(_process.Confirm(second, two));
 
-        _process.Renewed(renewal, answer);
+        _process.Renewed(s_room, renewal, answer);
 
         Assert.Null(second.End);
         RoomEventRenewRequest next = Renewal();
         Assert.Equal([two], next.Numbers);
-        _process.Renewed(next, Answer(next));
+        _process.Renewed(s_room, next, Answer(next));
         SendNow(1);
         Assert.Null(second.End);
         Assert.Equal([1], await Received(second));
@@ -200,31 +202,31 @@ public class RoomEventDeliveryTests
     [Fact]
     public void A_confirmation_from_before_the_room_started_again_is_worthless_once_a_renewal_has_found_that_out()
     {
-        (long number, _) = _process.Add(s_room, Incarnation, "task-1");
-        _registrations.Add(Request(number));
-        _registrations = new RoomEventRegistrations();
+        (long number, RoomEventSubscription subscription) = _process.Add(s_room, Incarnation, "task-1");
+        Assert.True(_registrations.TryAdd(Request(number)));
+        _registrations = NewActivation();
         RoomEventRenewRequest renewal = Renewal();
 
-        _process.Renewed(renewal, Answer(renewal));
+        _process.Renewed(s_room, renewal, Answer(renewal));
 
-        Assert.False(_process.Confirm(number));
+        Assert.False(_process.Confirm(subscription, number));
     }
 
     [Fact]
     public void A_registration_lost_just_after_its_confirmation_ends_with_the_next_renewal()
     {
         (long number, RoomEventSubscription subscription) = _process.Add(s_room, Incarnation, "task-1");
-        _registrations.Add(Request(number));
-        _registrations = new RoomEventRegistrations();
+        Assert.True(_registrations.TryAdd(Request(number)));
+        _registrations = NewActivation();
         RoomEventRenewRequest renewal = Renewal();
         RoomEventRenewReply answer = Answer(renewal);
-        Assert.True(_process.Confirm(number));
-        _process.Renewed(renewal, answer);
+        Assert.True(_process.Confirm(subscription, number));
+        _process.Renewed(s_room, renewal, answer);
 
         // This answer could also be from before the registration, so it ends nothing. The next one could not.
         Assert.Null(subscription.End);
         RoomEventRenewRequest next = Renewal();
-        _process.Renewed(next, Answer(next));
+        _process.Renewed(s_room, next, Answer(next));
         Assert.Equal(RoomEventsEnd.Interrupted, subscription.End);
     }
 
@@ -233,22 +235,22 @@ public class RoomEventDeliveryTests
     [InlineData(RoomEventsEnd.RoomClosed)]
     public void An_end_that_overtakes_the_confirmation_makes_it_worthless(RoomEventsEnd end)
     {
-        (long number, _) = _process.Add(s_room, Incarnation, "task-1");
-        _registrations.Add(Request(number));
+        (long number, RoomEventSubscription subscription) = _process.Add(s_room, Incarnation, "task-1");
+        Assert.True(_registrations.TryAdd(Request(number)));
 
-        _process.Deliver(_registrations.EndAll(s_room, Incarnation, end).Single().Batch);
+        _process.Deliver(_registrations.EndAll(end).Single().Batch);
 
-        Assert.False(_process.Confirm(number));
+        Assert.False(_process.Confirm(subscription, number));
     }
 
     [Fact]
     public async Task An_event_that_overtakes_the_confirmation_waits_in_the_subscription()
     {
         (long number, RoomEventSubscription subscription) = _process.Add(s_room, Incarnation, "task-1");
-        _registrations.Add(Request(number));
+        Assert.True(_registrations.TryAdd(Request(number)));
         SendNow(1);
 
-        Assert.True(_process.Confirm(number));
+        Assert.True(_process.Confirm(subscription, number));
 
         Assert.Equal([1], await Received(subscription));
     }
@@ -257,13 +259,13 @@ public class RoomEventDeliveryTests
     public void A_subscription_that_overflows_before_its_confirmation_is_given_to_the_app_and_says_so()
     {
         (long number, RoomEventSubscription subscription) = _process.Add(s_room, Incarnation, "task-1");
-        _registrations.Add(Request(number));
+        Assert.True(_registrations.TryAdd(Request(number)));
         for (int revision = 0; revision <= RoomEventSubscription.MaxWaitingEvents; revision++)
         {
             SendNow(revision);
         }
 
-        Assert.True(_process.Confirm(number));
+        Assert.True(_process.Confirm(subscription, number));
         Assert.Equal(RoomEventsEnd.Overflow, subscription.End);
     }
 
@@ -273,13 +275,13 @@ public class RoomEventDeliveryTests
     public void A_renewal_registers_nothing_and_ends_what_the_room_has_lost()
     {
         (long one, RoomEventSubscription first) = Subscribed();
-        _registrations = new RoomEventRegistrations();
+        _registrations = NewActivation();
         (_, RoomEventSubscription second) = Subscribed();
         RoomEventRenewRequest renewal = Renewal();
         RoomEventRenewReply answer = Answer(renewal);
         Assert.Equal([one], answer.Unknown);
 
-        _process.Renewed(renewal, answer);
+        _process.Renewed(s_room, renewal, answer);
 
         Assert.Equal(RoomEventsEnd.Interrupted, first.End);
         Assert.Null(second.End);
@@ -290,13 +292,13 @@ public class RoomEventDeliveryTests
     public void A_renewal_to_a_room_that_is_gone_closes_the_confirmed_ones_and_leaves_the_others_without_a_confirmation()
     {
         (_, RoomEventSubscription first) = Subscribed();
-        (long two, _) = _process.Add(s_room, Incarnation, "task-1");
+        (long two, RoomEventSubscription second) = _process.Add(s_room, Incarnation, "task-1");
         RoomEventRenewRequest renewal = Renewal();
 
-        _process.Renewed(renewal, new RoomEventRenewReply { RoomExists = false });
+        _process.Renewed(s_room, renewal, new RoomEventRenewReply { RoomExists = false });
 
         Assert.Equal(RoomEventsEnd.RoomClosed, first.End);
-        Assert.False(_process.Confirm(two));
+        Assert.False(_process.Confirm(second, two));
     }
 
     [Fact]

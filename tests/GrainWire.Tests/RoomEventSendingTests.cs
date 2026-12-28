@@ -31,7 +31,7 @@ public class RoomEventSendingTests(ClusterFixture fixture)
     private async Task<RecordingListener> Listen(RoomAddress room, string process, long number, string topic)
     {
         RecordingListener listener = RoomScript.For(room.Id).Listeners.GetOrAdd(process, _ => new RecordingListener());
-        await Grain(room).ListenHere(process, number, topic);
+        Assert.Null(await Grain(room).ListenHere(process, number, topic));
         return listener;
     }
 
@@ -312,8 +312,8 @@ public class RoomEventSendingTests(ClusterFixture fixture)
         ReadersObserver observer = new(readers);
         RoomEventProcess process = new() { Id = "p1", Observer = fixture.Cluster.Client.CreateObjectReference<IRoomEventObserver>(observer) };
         (long number, RoomEventSubscription subscription) = readers.Add(room, incarnation, Topic);
-        await Grain(room).Listen(new RoomEventSubscribeRequest { Process = process, Incarnation = incarnation, Topic = Topic, Number = number });
-        Assert.True(readers.Confirm(number));
+        await fixture.Cluster.Client.GetGrain<IRoomEventGrain>(room.ToGrainId()).SubscribeEvents(new RoomEventSubscribeRequest { Process = process, Incarnation = incarnation, Topic = Topic, Number = number });
+        Assert.True(readers.Confirm(subscription, number));
 
         await Run(room, r =>
         {
@@ -677,6 +677,22 @@ public class RoomEventSendingTests(ClusterFixture fixture)
     // ---------------------------------------------------------------- the end of a room
 
     [Theory]
+    [InlineData("scripted", RoomEventsEnd.RoomClosed)]
+    [InlineData("pscripted", RoomEventsEnd.Interrupted)]
+    public async Task A_room_that_is_deactivated_tells_those_who_listen_before_they_ask(string type, RoomEventsEnd end)
+    {
+        (RoomAddress room, _, RecordingListener listener) = await ListenedRoom(type);
+
+        await Grain(room).Deactivate();
+
+        // This listener renews nothing, so nothing but the notice can tell it.
+        await Polling.Until(() => listener.Batches.Count > 0, "the notice");
+        RoomEventBatch notice = Assert.Single(listener.Batches);
+        Assert.Equal((room, end), (notice.Room, notice.End));
+        Assert.Equal([1], notice.Ended);
+    }
+
+    [Theory]
     [InlineData("scripted")]
     [InlineData("pscripted")]
     public async Task Events_of_the_operation_that_closes_the_room_are_dropped_and_do_not_make_it_fail(string type)
@@ -691,7 +707,8 @@ public class RoomEventSendingTests(ClusterFixture fixture)
         });
 
         Assert.Equal(ReplyStatus.Ok, reply.Status);
-        Assert.Empty(listener.Batches);
+        Assert.Empty(listener.Events);
+        Assert.Equal(RoomEventsEnd.RoomClosed, Assert.Single(listener.Batches).End);
         await _gateway.WaitFor("a1", events => events.Any(e => e.Type == Wire.Types.Closed));
         Assert.Equal(Wire.Codes.RoomNotFound, (await _gateway.Join(room, "alice", "a1", create: false)).Code);
     }
