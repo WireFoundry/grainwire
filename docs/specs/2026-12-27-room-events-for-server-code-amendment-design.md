@@ -1,10 +1,7 @@
 # A room's events for server code: amendment to the GrainWire design
 
 Date: 2026-12-27
-Status: the contract is defined (issue [#101](https://github.com/WireFoundry/grainwire/issues/101)), rooms send these
-events (issue [#106](https://github.com/WireFoundry/grainwire/issues/106)), and server code can subscribe to them (issue
-[#111](https://github.com/WireFoundry/grainwire/issues/111)). The proof on several silos and the guides follow: section 9 has
-the order of the work.
+Status: done. Section 9 has the four parts and their issues.
 Amends: sections 7.6 (delivery guarantees), 7.8 (command pipeline), 7.9 (fan-out and leases), 7.11 (concurrency
 rules), 7.12 (server API) and 7.15 (security and limits) of [the GrainWire design](2026-11-15-grainwire-design.md).
 
@@ -194,7 +191,11 @@ set.
   refused: refusing would make the closing fail, and what they point to can no longer be read. A process that misses the
   notice learns it with its next renewal. The same holds for the operation with which an in-memory room ends because its
   last member has gone.
-- **A room that is deactivated** tells its processes, if it still can. Otherwise they learn it with the next renewal.
+- **A room that is deactivated** tells its processes, if it still can. Otherwise they learn it with the next renewal. When a
+  silo stops, that is the rule for processes that are only Orleans clients: the silo sends its clients away before it
+  deactivates its rooms. Processes that are silos are told.
+- **A silo that stops ends rooms on other silos too.** With Orleans' default grain directory, the grains whose entry was on that
+  silo are deactivated wherever they are. For an in-memory room that is its end, for its members as for its listeners.
 - **A room that turns out to be gone.** A storage provider can delete the record of a closing room and then report a failure.
   The room reads its record again, finds none, and tells its processes `RoomClosed`. When the delete did fail, the room goes
   on, and so do the subscriptions.
@@ -244,18 +245,23 @@ somebody listens.
 - **During an upgrade**, a room can still be active on a silo that does not know these events. Such a silo cannot
   confirm a subscription, so `SubscribeAsync` fails with an exception from Orleans, at the latest its timeout.
   Upgrade the silos before the first host that subscribes.
+- **An older silo on the way is enough.** Orleans reads a message wherever it passes, so a client's request that goes through
+  an older silo fails, also when the room is on a new one. An event that would go through an older silo to a client is lost,
+  and the subscription goes on, since its renewals may take another way. Nothing in this version can prevent that: the older
+  silo does not know the interfaces. So the order of the upgrade is part of the contract.
 - **Nothing is stored**, so the saved record of a room is the same.
 
 ## 9. The order of the work
 
-1. **The contract** (issue #101): this design, the public types with the reader's side of a subscription, the
+1. **The contract** (issue [#101](https://github.com/WireFoundry/grainwire/issues/101)): this design, the public types with the reader's side of a subscription, the
    internal contract, and the bookkeeping of both sides. `SendToServer` only checked its arguments and then threw
    `NotSupportedException`. No host registers `IRoomEvents` before the third part.
-2. **Sending** (issue #106). The outbox takes these events with the limits of section 7, and they leave after the commit.
-3. **Subscribing** (issue #111). The room's grain methods, leases and limits, its notice when it closes or is deactivated, the
+2. **Sending** (issue [#106](https://github.com/WireFoundry/grainwire/issues/106)). The outbox takes these events with the limits of section 7, and they leave after the commit.
+3. **Subscribing** (issue [#111](https://github.com/WireFoundry/grainwire/issues/111)). The room's grain methods, leases and limits, its notice when it closes or is deactivated, the
    process's observer and renewals, and `IRoomEvents` in `AddGrainWire` and `AddGrainWireClient`.
-4. **The proof.** Tests on a cluster of several silos, one with a silo of 0.1.0-preview.1 among them,
-   `rooms.md`, `guarantees.md`, `hosting.md` and `security.md`.
+4. **The proof** (issue [#114](https://github.com/WireFoundry/grainwire/issues/114)). Tests on clusters of several silos
+   (`RoomEventClusterTests`), and with a silo of 0.1.0-preview.1 among them (`RoomEventUpgradeTests`), `rooms.md`,
+   `guarantees.md`, `hosting.md` and `security.md`.
 
 The packages should not be released between the first part and the third.
 
