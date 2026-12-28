@@ -117,6 +117,9 @@ public sealed class PacketSizeTests : IAsyncDisposable
         }
         finally
         {
+            // The client can read a packet and end the connection while the test's send of it is still on its way out. The
+            // request has to outlive that send, which would throw otherwise.
+            await connection.Sending.WaitAsync(s_patience);
             connection.HasEnded.TrySetResult();
         }
     }
@@ -130,6 +133,20 @@ public sealed class PacketSizeTests : IAsyncDisposable
 
         public Task Ended => HasEnded.Task;
 
-        public Task Send(byte[] bytes) => socket.SendAsync(bytes, WebSocketMessageType.Binary, endOfMessage: true, CancellationToken.None);
+        /// <summary>Held while a message is being sent, and for good once the connection has ended.</summary>
+        public SemaphoreSlim Sending { get; } = new(1);
+
+        public async Task Send(byte[] bytes)
+        {
+            Assert.True(await Sending.WaitAsync(s_patience), "The connection has ended.");
+            try
+            {
+                await socket.SendAsync(bytes, WebSocketMessageType.Binary, endOfMessage: true, CancellationToken.None);
+            }
+            finally
+            {
+                Sending.Release();
+            }
+        }
     }
 }
