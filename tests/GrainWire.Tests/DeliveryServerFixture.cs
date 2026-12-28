@@ -1,4 +1,5 @@
-﻿using DeliverySample.Server;
+﻿using DeliverySample.Contracts;
+using DeliverySample.Server;
 using GrainWire.Internal;
 using GrainWire.Tests.Support;
 using Microsoft.AspNetCore.Builder;
@@ -44,6 +45,12 @@ public class DeliveryServerFixture : IAsyncLifetime
         Options.OfferSeconds = defaults.OfferSeconds;
         Options.NoCourierSeconds = defaults.NoCourierSeconds;
     }
+
+    /// <summary>
+    /// Gives the courier who is offered a job next this long to take it. The ones after that have the usual time again,
+    /// from before the first one hears of the job, so it does not matter when the test goes on.
+    /// </summary>
+    public void ShortenNextOffer(TimeSpan time) => Options.OfferSeconds = time.TotalSeconds;
 
     /// <summary>Loses the server's next command with this name on its way to the room, once.</summary>
     public void LoseNext(string command) => _rooms!.LoseNext(command);
@@ -116,6 +123,7 @@ public class DeliveryServerFixture : IAsyncLifetime
     private sealed class LosingRoomCommands(IServiceProvider services) : IRoomCommands
     {
         private readonly RoomCommands _inner = ActivatorUtilities.CreateInstance<RoomCommands>(services);
+        private readonly DeliveryOptions _options = services.GetRequiredService<IOptions<DeliveryOptions>>().Value;
         private string? _next;
 
         public bool HasLost => Volatile.Read(ref _next) is null;
@@ -136,8 +144,16 @@ public class DeliveryServerFixture : IAsyncLifetime
             }
         }
 
-        public Task<UserNoticeOutcome> SendToUserAsync(PlayerId player, string name, object? data = null, bool keep = false, CancellationToken cancellationToken = default) =>
-            _inner.SendToUserAsync(player, name, data, keep, cancellationToken);
+        public Task<UserNoticeOutcome> SendToUserAsync(PlayerId player, string name, object? data = null, bool keep = false, CancellationToken cancellationToken = default)
+        {
+            if (name == Notices.JobOffered)
+            {
+                // The order has set this offer's deadline, and sets no other before this returns.
+                _options.OfferSeconds = new DeliveryOptions().OfferSeconds;
+            }
+
+            return _inner.SendToUserAsync(player, name, data, keep, cancellationToken);
+        }
 
         public void PostToUser(PlayerId player, string name, object? data = null, bool keep = false) => _inner.PostToUser(player, name, data, keep);
 

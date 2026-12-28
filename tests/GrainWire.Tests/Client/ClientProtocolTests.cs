@@ -1404,12 +1404,13 @@ public sealed class ClientProtocolTests : IAsyncLifetime
         Room<Counter> room = await Join(client);
         ConcurrentQueue<(bool Snapshot, long Position)> seen = new();
         ConcurrentQueue<int> waiting = new();
+        using SemaphoreSlim turns = new(0);
         room.OnSnapshot((view, _) => seen.Enqueue((true, view!.Value)));
         room.On<Counter>("changed", (_, meta) =>
         {
             waiting.Enqueue(client.Callbacks.Count);
             seen.Enqueue((false, meta.Seq));
-            Thread.Sleep(30);
+            turns.Wait(s_patience);
         });
 
         // The "server": it answers every sync with a snapshot of where the room is, and then "resynced".
@@ -1424,16 +1425,25 @@ public sealed class ClientProtocolTests : IAsyncLifetime
             }
         }
 
-        // The room produces events about three times as fast as the handler takes them, for more than a second.
+        // The room produces three events for each one the handler takes, however fast the machine is, for more than a
+        // second.
         for (int seq = 1; seq <= Total; seq++)
         {
             await _gateway.Event(client.ClientId, seq, value: seq);
+            if (seq % 3 == 0)
+            {
+                turns.Release();
+            }
+
             waiting.Enqueue(client.Callbacks.Count);
             await AnswerSyncs(seq);
             await Task.Delay(10);
         }
 
-        // Then the room goes quiet, and the app ends up where the room is.
+        // The client has fallen behind, at the latest once it has all of them, and asks where the room is. Then the room
+        // goes quiet, the handler takes as many as it likes, and the app ends up where the room is.
+        await Until(() => Sent("/sys/sync") > 0, "the client to fall behind");
+        turns.Release(Total);
         DateTime deadline = DateTime.UtcNow + s_patience;
         while (seen.LastOrDefault().Position != Total)
         {
