@@ -44,7 +44,8 @@ There is also a wheel. Each run of [the client's workflow](https://github.com/Wi
 on `main` that passes keeps one for 90 days, as the artifact `python-package`. Beside it is a build record,
 `grainwire-<version>.build.json`: the commit, the wheel's SHA-256, the version of the wire protocol, the supported versions
 of Python, the revision of the gateway, and what the tests passed with. They run with that wheel installed, against the
-gateway of the same commit. To make both yourself, in a clone without uncommitted changes:
+gateway of the same commit. To make both yourself, in a clone without uncommitted changes (the wheel of a commit is the
+same file, byte for byte, wherever it is built this way):
 
 ```bash
 cd clients/python

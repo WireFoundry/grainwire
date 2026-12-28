@@ -2,7 +2,10 @@
 
 import json
 import platform
+import re
+import sys
 import zipfile
+from collections.abc import Callable
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -20,6 +23,8 @@ INFO = {
     "Classifier: Programming Language :: Python :: 3.10\n"
     "Classifier: Programming Language :: Python :: 3.9\n"
     "Requires-Dist: websockets<18,>=15\n\nThe README.\n",
+    "grainwire-1.2.3.dist-info/WHEEL": "Wheel-Version: 1.0\n",
+    "grainwire-1.2.3.dist-info/RECORD": "",
     "grainwire-1.2.3.dist-info/licenses/LICENSE": "MIT",
 }
 
@@ -135,42 +140,92 @@ def test_a_run_that_fails_takes_the_earlier_result_and_the_record_away(
     assert not dist.record.exists()
 
 
-def test_there_is_no_record_when_the_wheel_changed_after_it_was_built(dist: Dist) -> None:
+@pytest.mark.parametrize(
+    "make",
+    [package_wheel.write_record, lambda path: package_wheel.run_tests("3.10", "highest", path)],
+    ids=["record", "test"],
+)
+def test_there_is_no_record_when_the_wheel_changed_after_it_was_built(
+    dist: Dist, monkeypatch: pytest.MonkeyPatch, make: Callable[[Path], Path]
+) -> None:
+    monkeypatch.setattr(package_wheel, "clean_commit", lambda: COMMIT)
     dist.tested(dist.run, replace(dist.run, python="3.9.20"))
     package_wheel.write_record(dist.path)
     write_wheel(dist.path / NAME, PACKAGE | INFO | {"grainwire/__init__.py": "x = 2\n"})
 
     with pytest.raises(PackagingError, match="is not the wheel that was built"):
-        package_wheel.write_record(dist.path)
+        make(dist.path)
 
     assert not dist.record.exists()
+
+
+def without(name: str) -> dict[str, str]:
+    return {other: content for other, content in (PACKAGE | INFO).items() if other != name}
 
 
 @pytest.mark.parametrize(
     ("packed", "named"),
     [
-        ({"grainwire/__init__.py": "x = 1\n"} | INFO, "grainwire/py.typed"),
+        (without("grainwire/py.typed"), "grainwire/py.typed"),
         (PACKAGE | INFO | {"tests/conftest.py": ""}, "tests/conftest.py"),
         (PACKAGE | INFO | {"grainwire/__init__.py": "x = 2\n"}, "grainwire/__init__.py"),
-        (PACKAGE, "no licence"),
+        (without("grainwire-1.2.3.dist-info/RECORD"), "grainwire-1.2.3.dist-info/RECORD"),
+        (without("grainwire-1.2.3.dist-info/licenses/LICENSE"), "grainwire-1.2.3.dist-info/licenses/LICENSE"),
+        (
+            PACKAGE | INFO | {"grainwire-1.2.3.dist-info/licenses/LICENSE": "Other"},
+            "grainwire-1.2.3.dist-info/licenses/LICENSE",
+        ),
+        (
+            PACKAGE | INFO | {"grainwire-1.2.3.dist-info/extra_metadata/debug.log": ""},
+            "grainwire-1.2.3.dist-info/extra_metadata/debug.log",
+        ),
+        (PACKAGE | INFO | {"other-1.0.dist-info/METADATA": ""}, "other-1.0.dist-info/METADATA"),
     ],
-    ids=["a file is missing", "a file is not of the package", "a file differs", "no licence"],
 )
 def test_a_wheel_has_the_files_of_the_package_and_nothing_else(
     tmp_path: Path, packed: dict[str, str], named: str
 ) -> None:
-    source = tmp_path / "src"
     for name, content in PACKAGE.items():
-        (source / name).parent.mkdir(parents=True, exist_ok=True)
-        (source / name).write_text(content, "utf-8", newline="\n")
-    (source / "grainwire" / "__pycache__").mkdir()
-    (source / "grainwire" / "__pycache__" / "client.pyc").write_bytes(b"")
-    write_wheel(tmp_path / "right.whl", PACKAGE | INFO)
-    write_wheel(tmp_path / "wrong.whl", packed)
+        (tmp_path / "src" / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "src" / name).write_text(content, "utf-8", newline="\n")
+    (tmp_path / "LICENSE").write_text("MIT", "utf-8")
+    (tmp_path / "src" / "grainwire" / "__pycache__").mkdir()
+    (tmp_path / "src" / "grainwire" / "__pycache__" / "client.pyc").write_bytes(b"")
+    wheel = tmp_path / NAME
 
-    package_wheel.check_contents(tmp_path / "right.whl", source)
-    with pytest.raises(PackagingError, match=named):
-        package_wheel.check_contents(tmp_path / "wrong.whl", source)
+    write_wheel(wheel, PACKAGE | INFO)
+    package_wheel.check_contents(wheel, tmp_path)
+
+    write_wheel(wheel, packed)
+    with pytest.raises(PackagingError, match=rf"source: {re.escape(named)}\.$"):
+        package_wheel.check_contents(wheel, tmp_path)
+
+
+def test_a_build_gives_the_same_bytes_whatever_the_caller_has_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "946684800")
+    first = package_wheel.build_into(tmp_path / "first").read_bytes()
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1700000000")
+    second = package_wheel.build_into(tmp_path / "second").read_bytes()
+
+    assert first == second
+    # The backend's version is in the wheel, so it is a pinned one.
+    [backend] = re.findall(r"^hatchling==(.+)$", (package_wheel.CLIENT / "build-constraints.txt").read_text(), re.M)
+    with zipfile.ZipFile(next((tmp_path / "first").glob("*.whl"))) as archive:
+        [about] = [archive.read(name).decode() for name in archive.namelist() if name.endswith(".dist-info/WHEEL")]
+    assert f"Generator: hatchling {backend}\n" in about
+
+
+def test_a_filter_of_the_caller_leaves_no_test_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_two.py").write_text("def test_one(): pass\n\n\ndef test_other(): pass\n", "utf-8")
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k 'not other'")
+
+    report = package_wheel.run_pytest(Path(sys.executable), tests, tmp_path, {})
+
+    assert package_wheel.count_tests(report) == (2, 0)
 
 
 @pytest.mark.parametrize(

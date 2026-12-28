@@ -29,9 +29,13 @@ from xml.etree import ElementTree
 
 CLIENT = Path(__file__).resolve().parent
 REPOSITORY = CLIENT.parents[1]
-SOURCE = CLIENT / "src"
 DIST = CLIENT / "dist"
 TEST_HOST = REPOSITORY / "tests" / "GrainWire.TestHost"
+
+# With build-constraints.txt, what the bytes of the wheel depend on besides the commit: the time in its entries, and the
+# Python whose zlib packs them. uv brings that Python, so that it is the same one on every machine.
+BUILD_TIME = "1580601600"
+BUILD_PYTHON = "3.13"
 
 # What the environment under test says of itself.
 ENVIRONMENT = """
@@ -82,19 +86,34 @@ def build_wheel(dist: Path = DIST) -> Path:
         for earlier in dist.glob(pattern):
             earlier.unlink()
 
-    run("uv", "build", "--out-dir", dist, CLIENT)
-    wheel = only_wheel(dist)
-    check_contents(wheel, SOURCE)
-    with tempfile.TemporaryDirectory() as again:
-        run("uv", "build", "--quiet", "--out-dir", again, CLIENT)
-        if sha256(only_wheel(Path(again))) != sha256(wheel):
-            raise PackagingError("Two builds of the same commit differ.")
+    wheel = build_into(dist)
+    check_contents(wheel, CLIENT)
+    check_rebuild(sha256(wheel))
     write_json(dist / "wheel.json", asdict(Build(wheel.name, sha256(wheel), commit, gateway_version())))
     return wheel
 
 
+def build_into(directory: Path) -> Path:
+    """Builds the wheel in the directory. The same commit gives the same bytes, on every machine and at any time."""
+    run(
+        *("uv", "build", "--quiet", "--managed-python", "--python", BUILD_PYTHON),
+        *("--build-constraints", CLIENT / "build-constraints.txt", "--out-dir", directory, CLIENT),
+        environment={"SOURCE_DATE_EPOCH": BUILD_TIME},
+    )
+    return only_wheel(directory)
+
+
+def check_rebuild(expected: str) -> None:
+    """Checks that a build here gives the wheel with this SHA-256."""
+    with tempfile.TemporaryDirectory() as directory:
+        if (rebuilt := sha256(build_into(Path(directory)))) != expected:
+            raise PackagingError(f"Two builds of the same commit differ: {expected} and {rebuilt}.")
+
+
 def run_tests(python: str, resolution: str, dist: Path = DIST) -> Path:
     """Runs a program and then all tests with the installed wheel, and writes the result when they pass."""
+    # First of all, so that no refusal below leaves a record that is of another wheel or was true before.
+    discard_record(dist)
     commit = clean_commit()
     wheel, built = read_build(dist)
     if built.commit != commit:
@@ -102,13 +121,15 @@ def run_tests(python: str, resolution: str, dist: Path = DIST) -> Path:
             f"The wheel is of commit {built.commit}, and the repository is at {commit}. Build it again."
         )
 
-    # From here on there is no record and no earlier result of the same run, and there is a note that it failed, until
-    # it has passed. A run that is interrupted leaves the note too.
-    discard_record(dist)
+    # From here on there is no earlier result of the same run, and there is a note that it failed, until it has passed.
+    # A run that is interrupted leaves the note too.
     name = f"{platform.system()}-{python}-{resolution}.json".lower()
     result, failed = dist / f"tested-{name}", dist / f"failed-{name}"
     result.unlink(missing_ok=True)
     write_json(failed, {"sha256": built.sha256, "commit": commit})
+
+    # The wheel may come from another machine.
+    check_rebuild(built.sha256)
 
     # Always built, since the tests take a test host that is there, of whatever commit.
     framework = os.environ.get("GRAINWIRE_TEST_FRAMEWORK", "net11.0")
@@ -134,14 +155,8 @@ def run_tests(python: str, resolution: str, dist: Path = DIST) -> Path:
         run(*install, "--group", f"{CLIENT / 'pyproject.toml'}:dev", *requirements)
         facts = json.loads(run(interpreter, "-I", "-c", ENVIRONMENT, cwd=directory, capture=True))
 
-        report = directory / "test-results.xml"
-        run(
-            *(interpreter, "-m", "pytest", "--config-file", CLIENT / "pyproject.toml", "--rootdir", CLIENT),
-            *("-p", "no:cacheprovider", "--junit-xml", report, CLIENT / "tests"),
-            cwd=directory,
-            # The tests check that the package they import is in there.
-            environment={"GRAINWIRE_INSTALLED_IN": str(environment)},
-        )
+        # The tests check that the package they import is in the environment.
+        report = run_pytest(interpreter, CLIENT / "tests", directory, {"GRAINWIRE_INSTALLED_IN": str(environment)})
         run("node", CLIENT.parent / "check-conformance.mjs", report)
         passed, skipped = count_tests(report)
 
@@ -161,6 +176,18 @@ def run_tests(python: str, resolution: str, dist: Path = DIST) -> Path:
     write_json(result, asdict(tested))
     failed.unlink()
     return result
+
+
+def run_pytest(interpreter: Path, tests: Path, directory: Path, environment: dict[str, str]) -> Path:
+    """Runs all tests there are in ``tests`` from another directory, and returns the report."""
+    report = directory / "test-results.xml"
+    run(
+        *(interpreter, "-m", "pytest", "--config-file", CLIENT / "pyproject.toml", "--rootdir", CLIENT),
+        *("-p", "no:cacheprovider", "--junit-xml", report, tests),
+        cwd=directory,
+        environment=environment,
+    )
+    return report
 
 
 def write_record(dist: Path = DIST) -> Path:
@@ -217,23 +244,26 @@ def discard_record(dist: Path) -> None:
         earlier.unlink()
 
 
-def check_contents(wheel: Path, source: Path) -> None:
-    """Checks that the wheel has every file of the package as it is in the source, its licence, and nothing else."""
+def check_contents(wheel: Path, client: Path) -> None:
+    """Checks that the wheel has every file of the package and the licence as they are in the client's directory, the
+    three files that every wheel has about itself, and nothing else."""
+    source = client / "src"
+    info = "-".join(wheel.name.split("-")[:2]) + ".dist-info"
+    about = {f"{info}/{name}" for name in ("METADATA", "WHEEL", "RECORD")}
     expected = {
         file.relative_to(source).as_posix(): file.read_bytes()
         for file in source.rglob("*")
         if file.is_file() and "__pycache__" not in file.parts
     }
-    with zipfile.ZipFile(wheel) as archive:
-        packed = {name: archive.read(name) for name in archive.namelist()}
-    of_wheel = {name for name in packed if name.split("/")[0].endswith(".dist-info")}
-    if not any(name.endswith(".dist-info/licenses/LICENSE") for name in of_wheel):
-        raise PackagingError("The wheel has no licence.")
+    expected[f"{info}/licenses/LICENSE"] = (client / "LICENSE").read_bytes()
 
-    code = {name: content for name, content in packed.items() if name not in of_wheel}
-    wrong = sorted(name for name in expected.keys() | code.keys() if expected.get(name) != code.get(name))
+    with zipfile.ZipFile(wheel) as archive:
+        names = archive.namelist()
+        packed = {name: archive.read(name) for name in names}
+    wrong = {name for name in names if names.count(name) > 1} | (about - packed.keys())
+    wrong |= {name for name in (expected.keys() | packed.keys()) - about if expected.get(name) != packed.get(name)}
     if wrong:
-        raise PackagingError(f"Missing in the wheel, not of the package, or not as in the source: {', '.join(wrong)}.")
+        raise PackagingError(f"Missing in the wheel, not of it, or not as in the source: {', '.join(sorted(wrong))}.")
 
 
 def run_program(interpreter: Path, directory: Path) -> None:
@@ -338,9 +368,10 @@ def run(
     *command: str | Path, cwd: Path = CLIENT, environment: dict[str, str] | None = None, capture: bool = False
 ) -> str:
     """Runs a program to its end. What it prints is returned when captured, and shown otherwise."""
-    # An environment of the caller must not lend its packages to the one under test.
-    of_caller = {"PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV"}
-    variables = {name: value for name, value in os.environ.items() if name not in of_caller}
+    # What the caller has set for Python, pytest or the build backend must not reach them: it could lend the environment
+    # under test other packages, leave tests out or change the wheel.
+    of_caller = ("PYTHON", "PYTEST_", "HATCH_", "VIRTUAL_ENV", "SOURCE_DATE_EPOCH")
+    variables = {name: value for name, value in os.environ.items() if not name.startswith(of_caller)}
     try:
         done = subprocess.run(
             [str(part) for part in command],

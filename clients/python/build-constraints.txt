@@ -1,0 +1,9 @@
+# What package_wheel.py builds the wheel with. The build backend writes its version into the wheel, so without these the
+# same commit would give another file after each of its releases. Raise them with:
+#     echo hatchling | uv pip compile --no-annotate --no-header --python-version 3.13 -
+hatchling==1.33.0
+packaging==26.4
+pathspec==1.1.1
+pluggy==1.7.0
+tomlkit==0.15.3
+trove-classifiers==2026.9.21.13
