@@ -9,8 +9,8 @@ using Orleans.Serialization;
 namespace GrainWire.Tests;
 
 /// <summary>
-/// The contract of a room's events for server code: what an app compiles against, what a room says until it can send
-/// them, and what a room and a listening process will send each other.
+/// The contract of a room's events for server code: what an app compiles against, which arguments a room takes, and what a
+/// room and a listening process send each other.
 /// </summary>
 [Collection(ClusterCollection.Name)]
 public class RoomEventContractTests(ClusterFixture fixture)
@@ -79,22 +79,8 @@ public class RoomEventContractTests(ClusterFixture fixture)
             .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
     }
 
-    [Fact]
-    public async Task A_command_that_sends_to_the_server_fails_and_changes_nothing_while_rooms_cannot_send_such_events()
-    {
-        FakeGateway gateway = new(fixture.Cluster.Client);
-        RoomAddress room = Rooms.New("announcer");
-        await gateway.Join(room, "alice", "a1");
-
-        RoomReply reply = await gateway.Command(room, "alice", "a1", "announce", new AnnounceRequest("task-1", "changed"));
-
-        Assert.Equal((ReplyStatus.Error, Wire.Codes.HandlerError), (reply.Status, reply.Code));
-        RoomReply changes = await gateway.Command(room, "alice", "a1", "changes");
-        Assert.Equal(0, FakeGateway.Read<int>(changes.Data));
-    }
-
     [Theory]
-    [InlineData("task-1", "changed", nameof(NotSupportedException))]
+    [InlineData("task-1", "changed", null)]
     [InlineData(null, "changed", "ArgumentException:topic")]
     [InlineData("", "changed", "ArgumentException:topic")]
     [InlineData("*", "changed", "ArgumentException:topic")]
@@ -105,7 +91,7 @@ public class RoomEventContractTests(ClusterFixture fixture)
     [InlineData("task-1", "$closed", "ArgumentException:name")]
     [InlineData("task-1", "changed\n", "ArgumentException:name")]
     public async Task A_topic_and_an_event_name_for_the_server_are_checked_and_no_topic_is_a_wildcard(
-        string? topic, string? name, string expected)
+        string? topic, string? name, string? expected)
     {
         FakeGateway gateway = new(fixture.Cluster.Client);
         RoomAddress room = Rooms.New("announcer");
@@ -113,7 +99,8 @@ public class RoomEventContractTests(ClusterFixture fixture)
 
         RoomReply reply = await gateway.Command(room, "alice", "a1", "try-announce", new AnnounceRequest(topic, name));
 
-        Assert.Equal(expected, FakeGateway.Read<string>(reply.Data));
+        Assert.Equal(ReplyStatus.Ok, reply.Status);
+        Assert.Equal(expected, reply.Data is null ? null : FakeGateway.Read<string>(reply.Data));
     }
 
     [Fact]
@@ -124,10 +111,14 @@ public class RoomEventContractTests(ClusterFixture fixture)
         await gateway.Join(room, "alice", "a1");
         string longest = new('x', 128);
 
-        async Task<string> Try(string topic, string name) => FakeGateway.Read<string>(
-            (await gateway.Command(room, "alice", "a1", "try-announce", new AnnounceRequest(topic, name))).Data);
+        async Task<string?> Try(string topic, string name)
+        {
+            RoomReply reply = await gateway.Command(room, "alice", "a1", "try-announce", new AnnounceRequest(topic, name));
+            Assert.Equal(ReplyStatus.Ok, reply.Status);
+            return reply.Data is null ? null : FakeGateway.Read<string>(reply.Data);
+        }
 
-        Assert.Equal(nameof(NotSupportedException), await Try(longest, longest));
+        Assert.Null(await Try(longest, longest));
         Assert.Equal("ArgumentException:topic", await Try(longest + "x", "changed"));
         Assert.Equal("ArgumentException:name", await Try("task-1", longest + "x"));
     }

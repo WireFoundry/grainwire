@@ -39,6 +39,7 @@ public sealed class ClusterFixture : IAsyncLifetime
             {
                 FilterRooms.Configure(gw);
                 RulesRooms.Configure(gw);
+                EventRooms.Configure(gw);
             });
             PayloadRoomLog.AddTo(siloBuilder.Services);
             FilteredRoomLog.AddTo(siloBuilder.Services);

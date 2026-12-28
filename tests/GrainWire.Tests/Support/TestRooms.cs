@@ -863,6 +863,22 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
     /// <summary>Room ids for which a write of the room record is saved and then reported as failed, as after a timeout.</summary>
     public static readonly ConcurrentDictionary<string, bool> FailAfterRecordWrites = new();
 
+    /// <summary>
+    /// Room ids whose writes of the room record wait until the test lets them go on. The test adds the entry before the
+    /// write.
+    /// </summary>
+    public static readonly ConcurrentDictionary<string, HeldWrite> HoldRecordWrites = new();
+
+    /// <summary>A write of a room record that waits.</summary>
+    public sealed class HeldWrite
+    {
+        /// <summary>Completes when the room has begun the write.</summary>
+        public TaskCompletionSource Begun { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>The test completes it to let the write go on.</summary>
+        public TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
     /// <summary>Room ids for which the reads of the room record fail.</summary>
     public static readonly ConcurrentDictionary<string, bool> FailRecordReads = new();
 
@@ -994,7 +1010,19 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
         return Task.CompletedTask;
     }
 
-    public Task WriteStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState)
+    public Task WriteStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState) =>
+        !HoldRecordWrites.IsEmpty && !IsAnyBlock(stateName) && HoldRecordWrites.TryGetValue(grainId.Key.ToString(), out HeldWrite? held)
+            ? WriteWhenReleasedAsync(held, stateName, grainId, grainState)
+            : WriteNowAsync(stateName, grainId, grainState);
+
+    private async Task WriteWhenReleasedAsync<T>(HeldWrite held, string stateName, GrainId grainId, IGrainState<T> grainState)
+    {
+        held.Begun.TrySetResult();
+        await held.Released.Task;
+        await WriteNowAsync(stateName, grainId, grainState);
+    }
+
+    private Task WriteNowAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState)
     {
         bool isHistoryBlock = stateName.StartsWith(BlockPrefix, StringComparison.Ordinal);
         bool isDedupChunk = stateName.StartsWith(DedupChunkPrefix, StringComparison.Ordinal);

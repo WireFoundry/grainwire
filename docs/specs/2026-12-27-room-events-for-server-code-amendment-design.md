@@ -1,8 +1,9 @@
 # A room's events for server code: amendment to the GrainWire design
 
 Date: 2026-12-27
-Status: the contract is defined in the pull request for issue [#101](https://github.com/WireFoundry/grainwire/issues/101).
-Rooms do not send these events yet, and nobody can subscribe yet: section 9 has the order of the work.
+Status: the contract is defined (issue [#101](https://github.com/WireFoundry/grainwire/issues/101)), and rooms send these
+events (issue [#106](https://github.com/WireFoundry/grainwire/issues/106)). Nobody can subscribe yet: section 9 has the order
+of the work.
 Amends: sections 7.6 (delivery guarantees), 7.8 (command pipeline), 7.9 (fan-out and leases), 7.11 (concurrency
 rules), 7.12 (server API) and 7.15 (security and limits) of [the GrainWire design](2026-11-15-grainwire-design.md).
 
@@ -65,8 +66,9 @@ change.
 
 | | |
 |---|---|
-| Only what was committed | An event leaves the room after its operation has committed, never before. A rejection, an exception, a payload that cannot be written or a failed save sends nothing, and neither does a retry that is answered from the record. |
-| Loss | Possible. The call to a listening process is one-way, as it is to a gateway, and a silo can stop between the save and the call. |
+| Only what was committed | An event leaves the room after its operation has committed, never before. A rejection, an exception, a payload that cannot be written or a failed save sends nothing, and neither does a retry that is answered from the record. Work that a handler or hook left running cannot send any more once that handler or hook has ended, also not with a later operation: `SendToServer` throws `InvalidOperationException`, since the event would go out with a commit that is not its own. |
+| Nothing from a command that failed | Neither from its handler nor from `OnPresenceChanged`, when that ran because the command attached its sender. The presence change itself is committed and members get it, and so is what the hook changed in the state. An app that sends its server code presence has to read the room now and then, as after any loss without a sign. |
+| Loss | Possible. The call to a listening process is one-way, as it is to a gateway, and a silo can stop between the save and the call. A storage provider can also save the record and then report a failure: the room sends nothing then, and a retry of the command is answered from the record. |
 | Duplicates | Possible. |
 | Order | Events of one operation stay in the order in which the room sent them. Events of two operations can change places. |
 | A known loss | Ends the subscription (section 6). It never goes on with a gap. |
@@ -174,14 +176,15 @@ set.
 - **Canceling a read** ends only the read. The events stay.
 - **A room that closes** tells each process so. Events sent in the operation that closes the room are dropped, and not
   refused: refusing would make the closing fail, and what they point to can no longer be read. A process that misses the
-  notice learns it with its next renewal.
+  notice learns it with its next renewal. The same holds for the operation with which an in-memory room ends because its
+  last member has gone.
 - **A room that is deactivated** tells its processes, if it still can. Otherwise they learn it with the next renewal.
 
 ## 7. Limits
 
 | Limit | Value | What happens at the limit |
 |---|---|---|
-| Events for the server in one operation, hooks and nested operations included | 64 | `SendToServer` throws `InvalidOperationException`. If the handler lets it through, the operation fails and sends nothing |
+| Events for the server in one operation, hooks and nested operations included | 64 | `SendToServer` throws `InvalidOperationException`, and that event is not sent. If the handler lets it through, the command fails and sends nothing. A hook that lets it through fails as a hook does: what it sent is dropped, does not count any more, and the operation it ran in commits. The exception is a stored room with `RollbackMode.None`: a failed hook of any kind makes it read its record again, so the whole operation is `not-committed` and sends nothing |
 | Their payloads together | 256 KiB | The same |
 | Processes that listen to one room | 64 | `too-many-subscriptions` |
 | Subscriptions to one room | 4,096 | `too-many-subscriptions` |
@@ -200,7 +203,8 @@ subscriptions' queues and returns, and never waits for a reader.
 listening processes a silo's rooms have, the subscriptions a process has, how they ended, by reason, and the events that were
 dropped.
 
-A room that does not use this pays for a few references that stay null. A room that sends to the server while nobody
+A room that does not use this pays for a few references that stay null, and for the marker that tells a handler's or
+hook's own work from work left running: about 100 bytes for each call of a handler or hook. A room that sends to the server while nobody
 listens writes the payload all the same, so that a payload that cannot be written fails the first time and not only once
 somebody listens.
 
@@ -219,10 +223,10 @@ somebody listens.
 ## 9. The order of the work
 
 1. **The contract** (issue #101): this design, the public types with the reader's side of a subscription, the
-   internal contract, and the bookkeeping of both sides. `SendToServer` checks its arguments and then throws `NotSupportedException`, and no host registers
-   `IRoomEvents`, so nothing is lost without a word.
-2. **Sending.** The outbox takes these events with the limits of section 7, and they leave after the commit.
-3. **Subscribing.** The room's grain methods, leases and limits, the process's observer and renewals, and `IRoomEvents` in `AddGrainWire`
+   internal contract, and the bookkeeping of both sides. `SendToServer` only checked its arguments and then threw
+   `NotSupportedException`. No host registers `IRoomEvents` before the third part.
+2. **Sending** (issue #106). The outbox takes these events with the limits of section 7, and they leave after the commit.
+3. **Subscribing.** The room's grain methods, leases and limits, its notice when it closes or is deactivated, the process's observer and renewals, and `IRoomEvents` in `AddGrainWire`
    and `AddGrainWireClient`.
 4. **The proof.** Tests on a cluster of several silos, one with a silo of 0.1.0-preview.1 among them,
    `rooms.md`, `guarantees.md`, `hosting.md` and `security.md`.

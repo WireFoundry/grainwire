@@ -10,11 +10,12 @@
 - The client for Python is tested as the wheel a user installs, on Python 3.11 to 3.15. CI keeps the wheel with a record of
   the gateway's commit, the protocol version and what the tests passed with
   ([#109](https://github.com/WireFoundry/grainwire/issues/109)). It is not on PyPI yet.
-- `GrainWire.Abstractions`: the contract of a room's events for server code. It is not usable yet: `SendToServer` throws
-  `NotSupportedException`, and no host registers `IRoomEvents`.
+- `GrainWire.Abstractions`: a room's events for server code. Rooms send them, but nobody can subscribe yet: no host
+  registers `IRoomEvents`.
   - New: `RoomGrain.SendToServer(topic, name, data)`, `IRoomEvents.SubscribeAsync(room, incarnation, topic)`,
-    `RoomEventSubscription`, `RoomServerEvent`, `RoomEventsEnd` and `RoomEventsRefusedException`. A room will tell server
-    code what has changed, after its commit and only what it sends to a topic. See
+    `RoomEventSubscription`, `RoomServerEvent`, `RoomEventsEnd` and `RoomEventsRefusedException`. A room tells server
+    code what has changed, after its commit and only what it sends to a topic. One operation sends at most 64 of these
+    events, with at most 256 KiB of payloads. See
     [the design](docs/specs/2026-12-27-room-events-for-server-code-amendment-design.md). A room that already has a method
     `SendToServer` with the same parameters gets the compiler warning CS0108.
   - Fixed: `RoomAddress.IsValidSegment` accepted a name that ends with a line break. Server code could so name a room or
