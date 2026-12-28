@@ -7,6 +7,9 @@
   run yet, is no longer reported as refused when only one of its copies was, a command for a room that was created again
   does not end the new one, and a limit of the gateway that passes ends no room. It takes `websockets` 15 to 17. See its
   [changelog](clients/python/CHANGELOG.md).
+- The client for Python is tested as the wheel a user installs, on Python 3.11 to 3.15. CI keeps the wheel with a record of
+  the gateway's commit, the protocol version and what the tests passed with
+  ([#109](https://github.com/WireFoundry/grainwire/issues/109)). It is not on PyPI yet.
 - `GrainWire.Abstractions`: a room's events for server code. Rooms send them, but nobody can subscribe yet: no host
   registers `IRoomEvents`.
   - New: `RoomGrain.SendToServer(topic, name, data)`, `IRoomEvents.SubscribeAsync(room, incarnation, topic)`,
