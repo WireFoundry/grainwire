@@ -217,6 +217,39 @@ def test_a_build_gives_the_same_bytes_whatever_the_caller_has_set(
     assert f"Generator: hatchling {backend}\n" in about
 
 
+def test_the_archive_does_not_depend_on_the_machine_it_was_packed_on(tmp_path: Path) -> None:
+    linux, windows = tmp_path / "linux.whl", tmp_path / "windows.whl"
+    with zipfile.ZipFile(linux, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, content in PACKAGE.items():
+            archive.writestr(name, content)
+    with zipfile.ZipFile(windows, "w") as archive:
+        for name, content in reversed(PACKAGE.items()):
+            entry = zipfile.ZipInfo(name, date_time=(2026, 12, 28, 9, 0, 0))
+            entry.create_system = 0
+            entry.external_attr = 0o100666 << 16
+            archive.writestr(entry, content)
+    assert linux.read_bytes() != windows.read_bytes()
+
+    package_wheel.pack_again(linux)
+    package_wheel.pack_again(windows)
+
+    assert linux.read_bytes() == windows.read_bytes()
+    with zipfile.ZipFile(linux) as archive:
+        assert {name: archive.read(name).decode() for name in archive.namelist()} == PACKAGE
+
+
+def test_a_wheel_that_a_build_here_does_not_give_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def build(directory: Path) -> Path:
+        write_wheel(directory / NAME, PACKAGE | INFO | {"grainwire/__init__.py": "x = 2\n"})
+        return directory / NAME
+
+    monkeypatch.setattr(package_wheel, "build_into", build)
+    write_wheel(tmp_path / NAME, PACKAGE | INFO)
+
+    with pytest.raises(PackagingError, match=r"differ, in grainwire/__init__\.py\.$"):
+        package_wheel.check_rebuild(tmp_path / NAME)
+
+
 def test_a_filter_of_the_caller_leaves_no_test_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     tests = tmp_path / "tests"
     tests.mkdir()

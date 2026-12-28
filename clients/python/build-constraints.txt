@@ -1,6 +1,6 @@
 # What package_wheel.py builds the wheel with. The build backend writes its version into the wheel, so without these the
 # same commit would give another file after each of its releases. Raise them with:
-#     echo hatchling | uv pip compile --no-annotate --no-header --python-version 3.13 -
+#     echo hatchling | uv pip compile --no-annotate --no-header --python-version 3.11 -
 hatchling==1.33.0
 packaging==26.4
 pathspec==1.1.1

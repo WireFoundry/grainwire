@@ -32,11 +32,6 @@ REPOSITORY = CLIENT.parents[1]
 DIST = CLIENT / "dist"
 TEST_HOST = REPOSITORY / "tests" / "GrainWire.TestHost"
 
-# With build-constraints.txt, what the bytes of the wheel depend on besides the commit: the time in its entries, and the
-# Python whose zlib packs them. uv brings that Python, so that it is the same one on every machine.
-BUILD_TIME = "1580601600"
-BUILD_PYTHON = "3.13"
-
 # What the environment under test says of itself.
 ENVIRONMENT = """
 import json, platform
@@ -88,7 +83,7 @@ def build_wheel(dist: Path = DIST) -> Path:
 
     wheel = build_into(dist)
     check_contents(wheel, CLIENT)
-    check_rebuild(sha256(wheel))
+    check_rebuild(wheel)
     write_json(dist / "wheel.json", asdict(Build(wheel.name, sha256(wheel), commit, gateway_version())))
     return wheel
 
@@ -96,18 +91,38 @@ def build_wheel(dist: Path = DIST) -> Path:
 def build_into(directory: Path) -> Path:
     """Builds the wheel in the directory. The same commit gives the same bytes, on every machine and at any time."""
     run(
-        *("uv", "build", "--quiet", "--managed-python", "--python", BUILD_PYTHON),
-        *("--build-constraints", CLIENT / "build-constraints.txt", "--out-dir", directory, CLIENT),
-        environment={"SOURCE_DATE_EPOCH": BUILD_TIME},
+        *("uv", "build", "--quiet", "--build-constraints", CLIENT / "build-constraints.txt"),
+        *("--out-dir", directory, CLIENT),
     )
-    return only_wheel(directory)
+    wheel = only_wheel(directory)
+    pack_again(wheel)
+    return wheel
 
 
-def check_rebuild(expected: str) -> None:
-    """Checks that a build here gives the wheel with this SHA-256."""
+def pack_again(wheel: Path) -> None:
+    """Writes the wheel's archive anew, with nothing in it but the files. The build backend's also has the system it ran
+    on, a time and what its zlib makes of the files, so it differs between Windows and Linux."""
+    with zipfile.ZipFile(wheel) as archive:
+        files = sorted((entry.filename, archive.read(entry)) for entry in archive.infolist())
+    with zipfile.ZipFile(wheel, "w", zipfile.ZIP_STORED) as archive:
+        for name, content in files:
+            entry = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            entry.create_system = 3  # Unix, whose permissions come next
+            entry.external_attr = 0o100644 << 16
+            archive.writestr(entry, content)
+
+
+def check_rebuild(wheel: Path) -> None:
+    """Checks that a build here gives the same file."""
     with tempfile.TemporaryDirectory() as directory:
-        if (rebuilt := sha256(build_into(Path(directory)))) != expected:
-            raise PackagingError(f"Two builds of the same commit differ: {expected} and {rebuilt}.")
+        rebuilt = build_into(Path(directory))
+        if rebuilt.read_bytes() == wheel.read_bytes():
+            return
+        with zipfile.ZipFile(wheel) as first, zipfile.ZipFile(rebuilt) as second:
+            names = sorted({*first.namelist(), *second.namelist()})
+            here, there = ({name: archive.read(name) for name in archive.namelist()} for archive in (second, first))
+    different = [name for name in names if here.get(name) != there.get(name)]
+    raise PackagingError(f"Two builds of the same commit differ, in {', '.join(different) or 'the archive itself'}.")
 
 
 def run_tests(python: str, resolution: str, dist: Path = DIST) -> Path:
@@ -129,7 +144,7 @@ def run_tests(python: str, resolution: str, dist: Path = DIST) -> Path:
     write_json(failed, {"sha256": built.sha256, "commit": commit})
 
     # The wheel may come from another machine.
-    check_rebuild(built.sha256)
+    check_rebuild(wheel)
 
     # Always built, since the tests take a test host that is there, of whatever commit.
     framework = os.environ.get("GRAINWIRE_TEST_FRAMEWORK", "net11.0")
