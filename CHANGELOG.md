@@ -9,7 +9,7 @@ that now. The clients can be updated before the servers or after them, and the s
 
 - `GrainWire.Client`, `@grainwire/client` and the clients for Dart, Kotlin, Swift, Go and Rust
   ([#103](https://github.com/WireFoundry/grainwire/issues/103)). The client for Python had the same three faults. They were
-  fixed there in 0.1.0-preview.2, and two more cases of them, found since, are fixed in all of these clients.
+  fixed there in 0.1.0-preview.2, and two more cases of them, found since, are fixed in all eight clients.
   - Fixed: a command that had run, or was still running, could be reported as one that changed nothing. A client sends a
     command again while no reply comes. When one copy was refused, because the player had been put out of the room meanwhile,
     say, or because its save failed, that said nothing of the other copies. The client now waits for their replies: a success

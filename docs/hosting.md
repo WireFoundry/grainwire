@@ -190,7 +190,8 @@ the room threw, also in another process. While silos of 0.1.0-preview.2 or earli
 
 - A caller on an older silo gets a rejection or an unknown command of a room on a new one as Orleans'
   `UnavailableExceptionFallbackException`, with the message. An older room with `RollbackMode.None` would otherwise trust that
-  the rejection of another room has changed nothing in its own state. The other exceptions arrive as what they are.
+  the rejection of another room has changed nothing in its own state. The other exceptions arrive as what they are, except
+  that the `Code` of a `RoomEventsRefusedException` your method lets through is null on a silo of 0.1.0-preview.2.
 - A room on an older silo still sends `CodecNotFoundException`, and so does an older silo that passes the exception on.
 
 ## Saving rooms
