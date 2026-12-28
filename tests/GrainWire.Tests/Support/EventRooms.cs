@@ -220,6 +220,10 @@ public sealed class PersistentTrustingScriptedRoom : ScriptedRoom;
 [RoomType("scripted-lease")]
 public sealed class ShortLeaseScriptedRoom : ScriptedRoom;
 
+/// <summary>Saved to the shared test storage, with the lease of <see cref="ShortLeaseScriptedRoom"/>.</summary>
+[RoomType("pscripted-lease")]
+public sealed class PersistentShortLeaseScriptedRoom : ScriptedRoom;
+
 /// <summary>In memory, with a lease shorter than any that listening processes can keep, checked every 10 ms.</summary>
 [RoomType("scripted-tiny-lease")]
 public sealed class TinyLeaseScriptedRoom : ScriptedRoom;
@@ -234,10 +238,11 @@ public static class EventRooms
             Short(o);
             o.StorageProvider = TestSilo.Storage;
         })
-        .ConfigureRoom("scripted-lease", o =>
+        .ConfigureRoom("scripted-lease", ShortLease)
+        .ConfigureRoom("pscripted-lease", o =>
         {
-            o.LeaseTimeout = TimeSpan.FromSeconds(6);
-            o.LeaseCheckInterval = TimeSpan.FromMilliseconds(100);
+            ShortLease(o);
+            o.StorageProvider = TestSilo.Storage;
         })
         .ConfigureRoom("scripted-tiny-lease", o =>
         {
@@ -252,4 +257,10 @@ public static class EventRooms
         });
 
     private static void Short(RoomOptions options) => options.GracePeriod = TimeSpan.FromSeconds(1);
+
+    private static void ShortLease(RoomOptions options)
+    {
+        options.LeaseTimeout = TimeSpan.FromSeconds(6);
+        options.LeaseCheckInterval = TimeSpan.FromMilliseconds(100);
+    }
 }

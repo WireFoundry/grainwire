@@ -1,4 +1,4 @@
-namespace GrainWire.Internal;
+﻿namespace GrainWire.Internal;
 
 /// <summary>
 /// How many bytes of payloads wait in the subscriptions of a process, with a limit for all of them together. One that has

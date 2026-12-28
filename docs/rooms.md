@@ -304,6 +304,7 @@ and sees retries and refused commands. Use it for what belongs around the whole 
 |---|---|
 | `Broadcast(name, data, except: player)` | Sends an event to every member, optionally all but one. With `keep: true` the room also keeps it. See [Keeping events](#keeping-events). |
 | `SendTo(player, name, data)` | Sends a private event to one member. It is ordered together with public events. With `keep: true` the room also keeps it, for that member only. |
+| `SendToServer(topic, name, data)` | Sends an event to server code that listens to the topic. Members get nothing of it. See [Events for server code](#events-for-server-code). |
 | `Reject(reason, code)` | Ends the command now. Nothing is kept or sent. The caller gets `RejectedError`. |
 | `UnknownCommand(name)` | In `OnCommand`: ends the command as one the room does not have. Nothing is kept or sent. The caller gets the `unknown-command` error. |
 | `SetRole(player, role)` | Changes a member's role. Everyone is told. |
@@ -500,6 +501,154 @@ public Task StartTournamentRound() => ExecuteAsync(() =>
 Do not mark a room grain `[Reentrant]`, and do not add `[AlwaysInterleave]` or `[ReadOnly]`
 methods to it. GrainWire refuses to start a silo that has one, because two operations could then
 run at once.
+
+## Events for server code
+
+Server code can also hear what a room does: an HTTP endpoint that streams the progress of a task, a background job that
+waits for the end of a game. The room says what server code is told, and sends it to a **topic**, a name of your choice:
+
+```csharp
+public sealed record Progress(int Revision, int Percent);
+
+[OnMessage("advance", From = CommandSenders.Server)]
+public void Advance(int percent)
+{
+    State.Revision++;
+    State.Percent = percent;
+    SendToServer("progress", "changed", new Progress(State.Revision, State.Percent));
+}
+
+[OnMessage("read-progress", From = CommandSenders.Server)]
+public Progress ReadProgress() => new(State.Revision, State.Percent);
+```
+
+Server code subscribes with `IRoomEvents`, which `AddGrainWire` registers on a silo and `AddGrainWireClient` on an Orleans
+client, to one topic of one [incarnation](#commands-from-the-server) of a room. This is the whole loop:
+
+```csharp
+public sealed class ProgressFeed(IRoomEvents events, IRoomCommands rooms, ILogger<ProgressFeed> log)
+{
+    private static readonly TimeSpan s_quiet = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan s_retry = TimeSpan.FromSeconds(2);
+
+    /// <summary>Shows the progress of a room until the room closes. The caller has checked who may see it.</summary>
+    /// <exception cref="RoomEventsRefusedException">The room is gone already, or has too many subscriptions.</exception>
+    public async Task FollowAsync(RoomAddress room, string incarnation, Func<Progress, Task> show, CancellationToken cancellationToken)
+    {
+        int shown = -1;
+        async Task ShowAsync(Progress progress)
+        {
+            if (progress.Revision > shown)   // an event can come twice, or after a newer one
+            {
+                shown = progress.Revision;
+                await show(progress);
+            }
+        }
+
+        while (true)
+        {
+            // 1. Subscribe. 2. Read the room. 3. Follow the events. Reading first would lose what happens in between.
+            RoomEventSubscription? subscribed = await TrySubscribeAsync(room, incarnation, cancellationToken);
+            if (subscribed is null)
+            {
+                await Task.Delay(s_retry, cancellationToken);
+                continue;
+            }
+
+            await using RoomEventSubscription changes = subscribed;
+            bool ended = false;
+            while (!ended)
+            {
+                Progress? now = await TryReadAsync(room, incarnation, cancellationToken);
+                if (now is not null)
+                {
+                    await ShowAsync(now);
+                }
+
+                using CancellationTokenSource quiet = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                quiet.CancelAfter(now is null ? s_retry : s_quiet);   // follow the events also while the room can't be read
+                try
+                {
+                    await foreach (RoomServerEvent change in changes.ReadAllAsync(quiet.Token))
+                    {
+                        await ShowAsync(change.Data.As<Progress>());
+                        quiet.CancelAfter(s_quiet);
+                    }
+
+                    ended = true;
+                }
+                catch (OperationCanceledException) when (quiet.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                {
+                    // Nothing for a while: read the room again, in case the last event was lost or the read failed.
+                }
+            }
+
+            if (changes.End is RoomEventsEnd.RoomClosed or RoomEventsEnd.Disposed)
+            {
+                return;   // the room is over, or this host stops
+            }
+
+            // Overflow or Interrupted: events are missing, so begin again.
+        }
+    }
+
+    // While a silo stops, a call to the room can fail or time out. Both calls do no harm twice, so they are made again.
+    private async Task<RoomEventSubscription?> TrySubscribeAsync(RoomAddress room, string incarnation, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await events.SubscribeAsync(room, incarnation, "progress", cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested
+            && ex is not (RoomEventsRefusedException or ArgumentException or ObjectDisposedException))   // trying again would not help
+        {
+            log.LogWarning(ex, "Could not subscribe to a room. Trying again.");
+            return null;
+        }
+    }
+
+    private async Task<Progress?> TryReadAsync(RoomAddress room, string incarnation, CancellationToken cancellationToken)
+    {
+        try
+        {
+            RoomCommandResult now = await rooms.SendAsync(room, "read-progress", incarnation: incarnation, cancellationToken: cancellationToken);
+            return now.Status == ReplyStatus.Ok ? now.Data.As<Progress>() : null;
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            log.LogWarning(ex, "Could not read a room. Trying again.");
+            return null;
+        }
+    }
+}
+```
+
+- **An event is a hint that something has changed.** It leaves the room after the commit, so it is never about a change
+  that was not kept, but it can be lost, come twice or change places with one of another operation. The truth is in the
+  room's state: put a revision into the payload, and read the room as above. [Guarantees](guarantees.md#events-for-server-code)
+  has the promises.
+- **A subscription never goes on with a gap it knows of.** It ends, `ReadAllAsync` completes without an exception, and
+  `End` says why: `Overflow` when your code reads too slowly, `Interrupted` when the room started again or could not be
+  reached, `RoomClosed`, or `Disposed`.
+- **Check who asks.** The room does not know for whom your code listens. An endpoint has to check what it may show its
+  caller, before it subscribes and again whenever that may have changed.
+- **Only what the room sends with `SendToServer`.** Broadcasts, private events and presence never reach server code, and
+  members, kept events and the live room view get nothing of what is sent here.
+- **The room must exist.** `SubscribeAsync` creates none. It throws `RoomEventsRefusedException` with the code
+  `room-not-found`, `stale-room` for another incarnation, or `too-many-subscriptions`. Any other exception comes from
+  Orleans and says that the room could not be reached, for example while a silo stops: try again, as above. The incarnation comes from
+  `RoomCommandResult.Incarnation` of a command that succeeded, or from `RoomGrain.Incarnation` in the room.
+- **Always dispose a subscription,** also one that has ended. What nobody has read counts against what may wait in the
+  whole process.
+- **A listener is no member.** It keeps a stored room active, but an in-memory room still ends with its last member.
+- **Reading is a command like any other,** and a room with storage saves after it. When many listeners read a room often,
+  read it with a method of a [grain interface of your own](#calling-the-room-from-elsewhere) instead.
+- **Limits.** One operation sends at most 64 of these events, with at most 256 KiB of payloads. Past that `SendToServer`
+  throws `InvalidOperationException`. The others are in [Security](security.md#events-for-server-code).
+- **Upgrade every silo first.** Subscribing needs a version later than 0.1.0-preview.1 on all silos, not only on those with
+  the room. See [Hosting](hosting.md#upgrading-from-010-preview1).
+
+[Metrics](metrics.md#events-for-server-code) shows who listens and how subscriptions end.
 
 ## A channel for each user
 

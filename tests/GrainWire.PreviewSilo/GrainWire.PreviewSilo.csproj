@@ -1,0 +1,13 @@
+﻿<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <RootNamespace>GrainWire.PreviewSilo</RootNamespace>
+    <DefineConstants>$(DefineConstants);PREVIEW_SILO</DefineConstants>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The published package, and never a project of this repository: a silo as it is before an upgrade. -->
+    <PackageReference Include="GrainWire.Server" />
+    <PackageReference Include="Microsoft.Orleans.Server" />
+    <Compile Include="../GrainWire.Tests/Support/UpgradeRoom.cs" Link="UpgradeRoom.cs" />
+  </ItemGroup>
+</Project>

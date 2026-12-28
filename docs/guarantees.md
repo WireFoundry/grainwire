@@ -62,12 +62,39 @@ a handler marks: those the app does see, each one, for as long as the room keeps
 - **Commands name the room they are meant for.** A command queued for a room that was since
   closed and re-created under the same id is refused (`stale-room`).
 
+## Events for server code
+
+What a room sends to server code with `SendToServer` ([Rooms](rooms.md#events-for-server-code)) is a **hint** that something
+has changed. None of the promises to members above holds for it. These do:
+
+- **Only what was committed.** An event leaves the room after its operation has committed. A command that is rejected, throws
+  or cannot be saved sends nothing, and neither does a retry that is answered from the record.
+- **Ready means ready.** Once `SubscribeAsync` has returned, every operation that the room begins sends to the subscription.
+- **In order within one operation.** Events of two operations can change places.
+- **No gap that is known.** When events are known to be missing, the subscription ends and says so. It never goes on as if
+  nothing had happened.
+
+Not promised:
+
+- **That each event arrives.** One can be lost without a sign, the last one too, for example when a silo stops between the save
+  and the call. A process that is only an Orleans client can lose all of them for up to 10 seconds, when the silo it was
+  connected to stops ([Hosting](hosting.md#what-happens-when-a-process-stops)).
+- **That it arrives once.** An event can come twice.
+- **That a loss is known at once.** When the room starts again on another silo, a listening process may find out only when it
+  renews its subscriptions: every 10 seconds, or after two fifths of the room's `LeaseTimeout` when that is sooner. When the
+  room cannot be reached at all, the subscription ends once a whole `LeaseTimeout` (25 s by default) has passed.
+
+So the app subscribes, then reads the room, then follows the events; it begins again when the subscription ends as `Overflow`
+or `Interrupted`, and reads again after a quiet time. Subscribing or reading can fail while a silo stops, and is then tried
+again: [Rooms](rooms.md#events-for-server-code) has the whole loop. These promises need every silo to be on a version that has
+these events ([Upgrading](hosting.md#upgrading-from-010-preview1)). An app that needs every event keeps them in the room's state.
+
 ## What can still be lost
 
 | Situation | What happens |
 |---|---|
 | The server crashes after saving a command but before sending its events | Clients catch up by snapshot; the events the command kept arrive with it. A retried request gets `ok` from the recorded outcome. |
-| An in-memory room's server fails | The room is lost. Clients are told (`onClosed`, reason `lost`). |
+| An in-memory room's server fails | The room is lost. Clients are told (`onClosed`, reason `lost`). Another server that stops can take it along: see [Hosting](hosting.md#what-happens-when-a-process-stops). |
 | A persistent room's server fails | The room carries on elsewhere from its last save. Clients get a snapshot without reconnecting. Nobody is removed. |
 | A gateway fails | Its clients reconnect to another gateway and get a snapshot. Until they do, others see them as "reconnecting". |
 | A client is too slow to keep up | It is disconnected once too many messages or bytes are waiting for it, or when a write to it has not completed after 15 seconds. It reconnects and gets a snapshot. The other members of its rooms are not delayed. |

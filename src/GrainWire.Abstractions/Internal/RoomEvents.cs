@@ -1,4 +1,4 @@
-using System.Diagnostics.Metrics;
+﻿using System.Diagnostics.Metrics;
 using GrainWire.Protocol;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -30,6 +30,7 @@ internal sealed class RoomEvents : IRoomEvents, IRoomEventObserver, IDisposable
     // How long a host that stops waits for the rooms to hear it.
     private static readonly TimeSpan s_farewell = TimeSpan.FromSeconds(2);
 
+    // Never null: CreateTimer passes the lease.
     private static readonly TimerCallback s_tick = static lease => ((Lease)lease!).Owner.Tick((Lease)lease);
 
     private readonly IGrainFactory _grains;

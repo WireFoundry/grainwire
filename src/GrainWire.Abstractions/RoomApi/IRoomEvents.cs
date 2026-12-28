@@ -15,7 +15,8 @@ namespace GrainWire;
 /// So put a revision into the payload, keep the truth in the room, and read it from there: subscribe first, then read,
 /// then follow the events with a higher revision. When the subscription ends for another reason than
 /// <see cref="RoomEventsEnd.Disposed"/> or <see cref="RoomEventsEnd.RoomClosed"/>, begin again. The last event can be
-/// lost without a sign, so read again also after a time without any.
+/// lost without a sign, so read again also after a time without any. Subscribing and reading can fail while a silo
+/// stops: wait a little and try again, which the example leaves out.
 /// </para>
 /// <code>
 /// RoomEventsEnd? end;

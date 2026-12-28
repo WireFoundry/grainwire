@@ -15,7 +15,8 @@
     `RoomEventSubscription`, `RoomServerEvent`, `RoomEventsEnd` and `RoomEventsRefusedException`. A room tells server
     code what has changed, after its commit and only what it sends to a topic. One operation sends at most 64 of these
     events, with at most 256 KiB of payloads. A subscription never goes on with a known gap: it ends, and says why. See
-    [the design](docs/specs/2026-12-27-room-events-for-server-code-amendment-design.md). A room that already has a method
+    [Events for server code](docs/rooms.md#events-for-server-code). Upgrade every silo from 0.1.0-preview.1 before the first
+    process that subscribes ([Hosting](docs/hosting.md#upgrading-from-010-preview1)). A room that already has a method
     `SendToServer` with the same parameters gets the compiler warning CS0108.
   - New: the meter `GrainWire` reports who listens to the rooms of a silo, and the subscriptions of a process, how they ended
     and what an overflow dropped. So a host that is only an Orleans client has this meter too. See
