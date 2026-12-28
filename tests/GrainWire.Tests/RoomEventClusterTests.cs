@@ -2,6 +2,7 @@
 using GrainWire.Protocol;
 using GrainWire.Tests.Support;
 using Microsoft.Extensions.DependencyInjection;
+using Orleans.Configuration;
 using static GrainWire.Tests.Support.Polling;
 
 namespace GrainWire.Tests;
@@ -267,15 +268,23 @@ public class RoomEventClusterTests
     public async Task Server_code_that_follows_a_room_as_the_guide_says_ends_at_the_rooms_last_state_while_silos_stop()
     {
         string storage = Directory.CreateTempSubdirectory("grainwire-follow-").FullName;
-        Task<TestNode> Start(TestClusterInfo cluster, bool primary) =>
-            TestNode.StartSiloOnly(cluster, primary, gw => UpgradeRoom.Configure(gw, storage, lease: TimeSpan.FromSeconds(6)));
+        Task<TestNode> Start(TestClusterInfo cluster, bool primary, Action<IServiceCollection>? services = null) =>
+            TestNode.StartSiloOnly(cluster, primary, gw => UpgradeRoom.Configure(gw, storage, lease: TimeSpan.FromSeconds(6)), services);
+
+        // The first calls of both followers fail for sure, and later ones when a silo goes away under them.
+        UnsteadyRooms fromSilo = new("read");
+        UnsteadyRooms fromClient = new("read");
         try
         {
             TestClusterInfo cluster = new();
-            await using TestNode stays = await Start(cluster, primary: true);
+            await using TestNode stays = await Start(cluster, primary: true, services => services
+                .AddSingleton<IOutgoingGrainCallFilter>(fromSilo)
+                .Configure<SiloMessagingOptions>(options => options.ResponseTimeout = TimeSpan.FromSeconds(2)));
             await using TestNode first = await Start(cluster, primary: false);
             await using TestNode second = await Start(cluster, primary: false);
-            await using TestNode client = await TestNode.StartGatewayOnly(cluster);
+            await using TestNode client = await TestNode.StartGatewayOnly(cluster, services: services => services
+                .AddSingleton<IOutgoingGrainCallFilter>(fromClient)
+                .Configure<ClientMessagingOptions>(options => options.ResponseTimeout = TimeSpan.FromSeconds(2)));
             FakeGateway gateway = new(client.Grains);
             RoomAddress room = Rooms.New(UpgradeRoom.Type);
             string incarnation = (await Rooms.PlacedOn(first.SiloAddress, () => gateway.Join(room, "alice", "a1"))).Incarnation!;
@@ -308,6 +317,8 @@ public class RoomEventClusterTests
             Assert.Equal(220, last);
             await Until(() => onSilo.Shown == last && onClient.Shown == last, "both to show the room's last state");
             Assert.False(following.IsCompleted);
+            Assert.Equal(["read", "subscribe"], fromSilo.Failed);
+            Assert.Equal(["read", "subscribe"], fromClient.Failed);
             await done.CancelAsync();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => following.WaitAsync(s_limit));
         }
@@ -320,41 +331,51 @@ public class RoomEventClusterTests
     /// <summary>Server code that shows the value of an <see cref="UpgradeRoom"/>.</summary>
     private sealed class Follower(TestNode node, RoomAddress room, string incarnation)
     {
+        private static readonly TimeSpan s_quiet = TimeSpan.FromSeconds(2);
+        private static readonly TimeSpan s_retry = TimeSpan.FromMilliseconds(100);
+
         private readonly IRoomEvents _events = Events(node);
         private readonly IRoomCommands _rooms = node.App.Services.GetRequiredService<IRoomCommands>();
 
         public volatile int Shown = -1;
 
-        // The loop of docs/rooms.md, with a shorter quiet time, and calls that are made again.
+        // The loop of docs/rooms.md with shorter times. A change here belongs there too.
         public async Task FollowAsync(CancellationToken cancellationToken)
         {
             while (true)
             {
-                await using RoomEventSubscription changes = await Patiently(token => _events.SubscribeAsync(room, incarnation, UpgradeRoom.Topic, token));
+                RoomEventSubscription? subscribed = await TrySubscribeAsync(cancellationToken);
+                if (subscribed is null)
+                {
+                    await Task.Delay(s_retry, cancellationToken);
+                    continue;
+                }
+
+                await using RoomEventSubscription changes = subscribed;
                 bool ended = false;
                 while (!ended)
                 {
-                    RoomCommandResult now = await Patiently(token => _rooms.SendAsync(room, "read", incarnation: incarnation, cancellationToken: token));
-                    if (now.Status == ReplyStatus.Ok)
+                    int? now = await TryReadAsync(cancellationToken);
+                    if (now is not null)
                     {
-                        Show(now.Data.As<int>());
+                        Show(now.Value);
                     }
 
                     using CancellationTokenSource quiet = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    quiet.CancelAfter(TimeSpan.FromSeconds(2));
+                    quiet.CancelAfter(now is null ? s_retry : s_quiet);
                     try
                     {
                         await foreach (RoomServerEvent change in changes.ReadAllAsync(quiet.Token))
                         {
                             Show(change.Data.As<int>());
-                            quiet.CancelAfter(TimeSpan.FromSeconds(2));
+                            quiet.CancelAfter(s_quiet);
                         }
 
                         ended = true;
                     }
                     catch (OperationCanceledException) when (quiet.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
                     {
-                        // Quiet for a while: read the room again.
+                        // Quiet for a while, or the read failed: read the room again.
                     }
                 }
 
@@ -362,6 +383,32 @@ public class RoomEventClusterTests
                 {
                     return;
                 }
+            }
+        }
+
+        private async Task<RoomEventSubscription?> TrySubscribeAsync(CancellationToken cancellationToken)
+        {
+            try
+            {
+                return await _events.SubscribeAsync(room, incarnation, UpgradeRoom.Topic, cancellationToken);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested
+                && ex is not (RoomEventsRefusedException or ArgumentException or ObjectDisposedException))
+            {
+                return null;
+            }
+        }
+
+        private async Task<int?> TryReadAsync(CancellationToken cancellationToken)
+        {
+            try
+            {
+                RoomCommandResult now = await _rooms.SendAsync(room, "read", incarnation: incarnation, cancellationToken: cancellationToken);
+                return now.Status == ReplyStatus.Ok ? now.Data.As<int>() : null;
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                return null;
             }
         }
 

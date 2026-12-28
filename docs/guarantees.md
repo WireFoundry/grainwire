@@ -84,8 +84,9 @@ Not promised:
   room cannot be reached at all, the subscription ends once a whole `LeaseTimeout` (25 s by default) has passed.
 
 So the app subscribes, then reads the room, then follows the events; it begins again when the subscription ends as `Overflow`
-or `Interrupted`, and reads again after a quiet time. These promises need every silo to be on a version that has these events
-([Upgrading](hosting.md#upgrading-from-010-preview1)). An app that needs every event keeps them in the room's state.
+or `Interrupted`, and reads again after a quiet time. Subscribing or reading can fail while a silo stops, and is then tried
+again: [Rooms](rooms.md#events-for-server-code) has the whole loop. These promises need every silo to be on a version that has
+these events ([Upgrading](hosting.md#upgrading-from-010-preview1)). An app that needs every event keeps them in the room's state.
 
 ## What can still be lost
 

@@ -526,11 +526,13 @@ Server code subscribes with `IRoomEvents`, which `AddGrainWire` registers on a s
 client, to one topic of one [incarnation](#commands-from-the-server) of a room. This is the whole loop:
 
 ```csharp
-public sealed class ProgressFeed(IRoomEvents events, IRoomCommands rooms)
+public sealed class ProgressFeed(IRoomEvents events, IRoomCommands rooms, ILogger<ProgressFeed> log)
 {
     private static readonly TimeSpan s_quiet = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan s_retry = TimeSpan.FromSeconds(2);
 
     /// <summary>Shows the progress of a room until the room closes. The caller has checked who may see it.</summary>
+    /// <exception cref="RoomEventsRefusedException">The room is gone already, or has too many subscriptions.</exception>
     public async Task FollowAsync(RoomAddress room, string incarnation, Func<Progress, Task> show, CancellationToken cancellationToken)
     {
         int shown = -1;
@@ -546,18 +548,25 @@ public sealed class ProgressFeed(IRoomEvents events, IRoomCommands rooms)
         while (true)
         {
             // 1. Subscribe. 2. Read the room. 3. Follow the events. Reading first would lose what happens in between.
-            await using RoomEventSubscription changes = await events.SubscribeAsync(room, incarnation, "progress", cancellationToken);
+            RoomEventSubscription? subscribed = await TrySubscribeAsync(room, incarnation, cancellationToken);
+            if (subscribed is null)
+            {
+                await Task.Delay(s_retry, cancellationToken);
+                continue;
+            }
+
+            await using RoomEventSubscription changes = subscribed;
             bool ended = false;
             while (!ended)
             {
-                RoomCommandResult now = await rooms.SendAsync(room, "read-progress", incarnation: incarnation, cancellationToken: cancellationToken);
-                if (now.Status == ReplyStatus.Ok)
+                Progress? now = await TryReadAsync(room, incarnation, cancellationToken);
+                if (now is not null)
                 {
-                    await ShowAsync(now.Data.As<Progress>());
+                    await ShowAsync(now);
                 }
 
                 using CancellationTokenSource quiet = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                quiet.CancelAfter(s_quiet);
+                quiet.CancelAfter(now is null ? s_retry : s_quiet);   // follow the events also while the room can't be read
                 try
                 {
                     await foreach (RoomServerEvent change in changes.ReadAllAsync(quiet.Token))
@@ -570,7 +579,7 @@ public sealed class ProgressFeed(IRoomEvents events, IRoomCommands rooms)
                 }
                 catch (OperationCanceledException) when (quiet.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
                 {
-                    // Nothing for a minute: read the room again, in case the last event was lost.
+                    // Nothing for a while: read the room again, in case the last event was lost or the read failed.
                 }
             }
 
@@ -580,6 +589,35 @@ public sealed class ProgressFeed(IRoomEvents events, IRoomCommands rooms)
             }
 
             // Overflow or Interrupted: events are missing, so begin again.
+        }
+    }
+
+    // While a silo stops, a call to the room can fail or time out. Both calls do no harm twice, so they are made again.
+    private async Task<RoomEventSubscription?> TrySubscribeAsync(RoomAddress room, string incarnation, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await events.SubscribeAsync(room, incarnation, "progress", cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested
+            && ex is not (RoomEventsRefusedException or ArgumentException or ObjectDisposedException))   // trying again would not help
+        {
+            log.LogWarning(ex, "Could not subscribe to a room. Trying again.");
+            return null;
+        }
+    }
+
+    private async Task<Progress?> TryReadAsync(RoomAddress room, string incarnation, CancellationToken cancellationToken)
+    {
+        try
+        {
+            RoomCommandResult now = await rooms.SendAsync(room, "read-progress", incarnation: incarnation, cancellationToken: cancellationToken);
+            return now.Status == ReplyStatus.Ok ? now.Data.As<Progress>() : null;
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            log.LogWarning(ex, "Could not read a room. Trying again.");
+            return null;
         }
     }
 }
@@ -598,7 +636,7 @@ public sealed class ProgressFeed(IRoomEvents events, IRoomCommands rooms)
   members, kept events and the live room view get nothing of what is sent here.
 - **The room must exist.** `SubscribeAsync` creates none. It throws `RoomEventsRefusedException` with the code
   `room-not-found`, `stale-room` for another incarnation, or `too-many-subscriptions`. Any other exception comes from
-  Orleans and says that the room could not be reached: try again later. The incarnation comes from
+  Orleans and says that the room could not be reached, for example while a silo stops: try again, as above. The incarnation comes from
   `RoomCommandResult.Incarnation` of a command that succeeded, or from `RoomGrain.Incarnation` in the room.
 - **Always dispose a subscription,** also one that has ended. What nobody has read counts against what may wait in the
   whole process.
