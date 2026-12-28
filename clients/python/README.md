@@ -37,8 +37,26 @@ The package is not on PyPI yet. Until it is, install it from the repository:
 pip install "grainwire @ git+https://github.com/WireFoundry/grainwire.git#subdirectory=clients/python"
 ```
 
-It needs Python 3.11 or later. Its one dependency is [websockets](https://pypi.org/project/websockets/) 15, 16 or 17,
-which has none. CI runs the tests with the oldest and the newest of these.
+That is the newest commit. An app should name the commit it was tested with, `grainwire.git@<commit>#subdirectory=...`,
+since the version stays `0.1.0a1` until the first release.
+
+There is also a wheel. Each run of [the client's workflow](https://github.com/WireFoundry/grainwire/actions/workflows/python.yml)
+on `main` that passes keeps one for 90 days, as the artifact `python-package`. Beside it is a build record,
+`grainwire-<version>.build.json`: the commit, the wheel's SHA-256, the version of the wire protocol, the supported versions
+of Python, the revision of the gateway, and what the tests passed with. They run with that wheel installed, against the
+gateway of the same commit. To make both yourself, in a clone without uncommitted changes (the wheel of a commit is the
+same file, byte for byte, wherever it is built this way):
+
+```bash
+cd clients/python
+python package_wheel.py build
+python package_wheel.py test --python 3.11 --resolution lowest-direct  # and once for each later version: --python 3.12
+python package_wheel.py record
+```
+
+The client needs Python 3.11 or later, and is tested on 3.11 to 3.15. Its one dependency is
+[websockets](https://pypi.org/project/websockets/) 15, 16 or 17, which has none. CI runs the tests with the oldest and the
+newest of these.
 The package has type annotations, checked with mypy in its strict mode and with pyright.
 
 ## What it does for you

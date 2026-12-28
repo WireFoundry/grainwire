@@ -33,13 +33,40 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Once, so that every job below tests the same file.
+  wheel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: clients/python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.15'
+      - run: pip install uv
+      - run: python package_wheel.py build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-wheel
+          path: |
+            clients/python/dist/*.whl
+            clients/python/dist/wheel.json
+          if-no-files-found: error
+
   python:
+    needs: wheel
     strategy:
       fail-fast: false
       matrix:
         include:
-          # The oldest Python and the oldest websockets the package allows, and the newest ones.
+          # Every Python that the classifiers in pyproject.toml name: the oldest with the oldest websockets the package
+          # allows, the others with the newest.
           - { os: ubuntu-latest, python: '3.11', resolution: lowest-direct }
+          - { os: ubuntu-latest, python: '3.12', resolution: highest }
+          - { os: ubuntu-latest, python: '3.13', resolution: highest }
+          - { os: ubuntu-latest, python: '3.14', resolution: highest }
           - { os: ubuntu-latest, python: '3.15', resolution: highest }
           # Its event loop is of another kind.
           - { os: windows-latest, python: '3.15', resolution: highest }
@@ -59,14 +86,50 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: dotnet build ../../tests/GrainWire.TestHost -f net11.0
       - run: pip install uv
+      # The checks of the source.
       - run: uv pip install --system --resolution ${{ matrix.resolution }} --group dev --editable .
       - run: ruff check
       - run: ruff format --check
       - run: mypy
       - run: pyright
-      # Without a server, and against the test host.
-      - run: pytest --junit-xml test-results.xml
-      # That a test ran and passed for every number in docs/client-conformance.md.
-      - run: node ../check-conformance.mjs test-results.xml
+      # The tests, without a server and against the test host built here, with the wheel in an environment of its own. Also
+      # that a test ran and passed for every number in docs/client-conformance.md.
+      - uses: actions/download-artifact@v8
+        with:
+          name: python-wheel
+          path: clients/python/dist
+      - run: python package_wheel.py test --python ${{ matrix.python }} --resolution ${{ matrix.resolution }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-tested-${{ matrix.os }}-${{ matrix.python }}
+          path: clients/python/dist/tested-*.json
+          if-no-files-found: error
+
+  # The wheel with the record of what it was tested with, for those who use it before it is on PyPI. Nothing is published.
+  record:
+    needs: python
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: clients/python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.15'
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: python-*
+          path: clients/python/dist
+          merge-multiple: true
+      - run: python package_wheel.py record
+      - run: cat dist/*.build.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-package
+          path: |
+            clients/python/dist/*.whl
+            clients/python/dist/*.build.json
+          if-no-files-found: error

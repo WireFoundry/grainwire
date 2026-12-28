@@ -20,3 +20,6 @@ Changed against earlier commits of the repository:
 - Fixed: `rate-limited` and `too-many-requests`, limits that pass, ended a room that was being joined again, and failed a
   command that may have run. The room is joined a little later now, and the command is sent again until its time is up.
 - `websockets` has an upper bound: versions 15 to 17.
+- The package names the versions of Python it supports, 3.11 to 3.15, and all tests pass on each with the package
+  installed from its wheel. CI keeps that wheel with a record of what it was tested with: see
+  [Install](README.md#install).
