@@ -645,7 +645,7 @@ public sealed class ProgressFeed(IRoomEvents events, IRoomCommands rooms, ILogge
   read it with a method of a [grain interface of your own](#calling-the-room-from-elsewhere) instead.
 - **Limits.** One operation sends at most 64 of these events, with at most 256 KiB of payloads. Past that `SendToServer`
   throws `InvalidOperationException`. The others are in [Security](security.md#events-for-server-code).
-- **Upgrade every silo first.** Subscribing needs a version later than 0.1.0-preview.1 on all silos, not only on those with
+- **Upgrade every silo first.** Subscribing needs 0.1.0-preview.2 or later on all silos, not only on those with
   the room. See [Hosting](hosting.md#upgrading-from-010-preview1).
 
 [Metrics](metrics.md#events-for-server-code) shows who listens and how subscriptions end.

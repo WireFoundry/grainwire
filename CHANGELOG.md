@@ -1,15 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-preview.2
 
-- The NuGet packages have an icon on nuget.org and in package managers.
-- The client for Python ([#102](https://github.com/WireFoundry/grainwire/issues/102)): a command that may have run, or may
-  run yet, is no longer reported as refused when only one of its copies was, a command for a room that was created again
-  does not end the new one, and a limit of the gateway that passes ends no room. It takes `websockets` 15 to 17. See its
-  [changelog](clients/python/CHANGELOG.md).
-- The client for Python is tested as the wheel a user installs, on Python 3.11 to 3.15. CI keeps the wheel with a record of
-  the gateway's commit, the protocol version and what the tests passed with
-  ([#109](https://github.com/WireFoundry/grainwire/issues/109)). It is not on PyPI yet.
+A room can now tell server code what has changed. Of the packages released here, only the code of
+`GrainWire.Abstractions` changed. The others, `@grainwire/client` among them, come with it because they share one version.
+
 - `GrainWire.Abstractions`: a room's events for server code. `AddGrainWire` and `AddGrainWireClient` register `IRoomEvents`.
   - New: `RoomGrain.SendToServer(topic, name, data)`, `IRoomEvents.SubscribeAsync(room, incarnation, topic)`,
     `RoomEventSubscription`, `RoomServerEvent`, `RoomEventsEnd` and `RoomEventsRefusedException`. A room tells server
@@ -23,6 +18,14 @@
     [Metrics](docs/metrics.md#events-for-server-code).
   - Fixed: `RoomAddress.IsValidSegment` accepted a name that ends with a line break. Server code could so name a room or
     a command that no client can.
+- The NuGet packages have an icon on nuget.org and in package managers.
+- The client for Python ([#102](https://github.com/WireFoundry/grainwire/issues/102)): a command that may have run, or may
+  run yet, is no longer reported as refused when only one of its copies was, a command for a room that was created again
+  does not end the new one, and a limit of the gateway that passes ends no room. It takes `websockets` 15 to 17. See its
+  [changelog](clients/python/CHANGELOG.md).
+- The client for Python is tested as the wheel a user installs, on Python 3.11 to 3.15. CI keeps the wheel with a record of
+  the gateway's commit, the protocol version and what the tests passed with
+  ([#109](https://github.com/WireFoundry/grainwire/issues/109)). It is not on PyPI yet.
 
 ## 0.1.0-preview.1
 
