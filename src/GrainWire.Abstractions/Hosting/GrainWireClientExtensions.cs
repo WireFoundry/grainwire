@@ -30,6 +30,7 @@ public static class GrainWireClientExtensions
         RoomEvents.Register(builder.Services);
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<ILifecycleParticipant<IClusterClientLifecycle>, RoomEventsLifetime>());
         LogIds.Register(builder.Services);
+        RoomExceptionCodec.Register(builder.Services);
         return builder;
     }
 }
