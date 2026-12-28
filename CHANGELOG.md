@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.0-preview.3
+
+- `GrainWire.Abstractions`:
+  - Fixed: an exception of a room's own grain method (`ExecuteAsync`) reaches a caller in another process as what it is:
+    `RoomNotCommittedException`, `RoomRejectedException`, `RoomUnknownCommandException`, and `RulesServiceException` of
+    `GrainWire.Rules`. The caller got Orleans' `CodecNotFoundException` instead, and could not tell that a change was not
+    saved, or why it was refused. The silo with the room needs this version, and so does each silo that the answer passes
+    through; a caller on an older silo then gets the right type too, but not the `Code` or the `Command`. See
+    [Rooms](docs/rooms.md#calling-the-room-from-elsewhere).
+  - Fixed: with `RollbackMode.None`, a rejection that a handler gets from another room's grain method, and lets through, is no
+    longer trusted to have left the state as it was. A room with storage goes back to its last save, as after any other
+    exception, and an in-memory room logs an error.
+- `GrainWire.Server`:
+  - Fixed: a server that stops normally no longer logs the error "Lease renewal canceled.". A renewal that fails is logged as
+    before, and no failure ends the renewals of a server that goes on.
+
 ## 0.1.0-preview.2
 
 A room can now tell server code what has changed. Of the packages released here, only the code of

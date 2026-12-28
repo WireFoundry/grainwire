@@ -6,6 +6,10 @@
 /// </summary>
 public sealed class RoomRejectedException : Exception
 {
+    // In Data, which crosses a grain call: see RoomExceptionCodec.
+    private const string CodeKey = "GrainWire.Code";
+    private const string MayHaveChangedStateKey = "GrainWire.MayHaveChangedState";
+
     /// <summary>
     /// Creates a rejection a room made on purpose.
     /// </summary>
@@ -14,7 +18,7 @@ public sealed class RoomRejectedException : Exception
     public RoomRejectedException(string reason, string? code = null)
         : base(reason)
     {
-        Code = code;
+        SetCode(code);
     }
 
     /// <summary>
@@ -27,18 +31,26 @@ public sealed class RoomRejectedException : Exception
     internal RoomRejectedException(string reason, string code, Exception inner)
         : base(reason, inner)
     {
-        Code = code;
-        MayHaveChangedState = true;
+        SetCode(code);
+        Data[MayHaveChangedStateKey] = true;
     }
 
     /// <summary>
     /// The machine-readable code sent to the client, or null to use the default.
     /// </summary>
-    public string? Code { get; }
+    public string? Code => Data[CodeKey] as string;
 
     /// <summary>
     /// True when the rejection came from code that may already have changed the state, so that
     /// <see cref="RollbackMode.None"/> cannot trust it to have changed nothing.
     /// </summary>
-    internal bool MayHaveChangedState { get; }
+    internal bool MayHaveChangedState => Data[MayHaveChangedStateKey] is true;
+
+    private void SetCode(string? code)
+    {
+        if (code is not null)
+        {
+            Data[CodeKey] = code;
+        }
+    }
 }

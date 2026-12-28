@@ -204,4 +204,12 @@ public sealed class RoomEventUpgradeTests : IAsyncLifetime
             Assert.Equal(values, (await Read(listening, values.Length)).Order());
         }
     }
+
+    [Fact]
+    public async Task A_rejection_of_a_rooms_own_grain_method_reaches_a_caller_on_an_older_silo()
+    {
+        (RoomAddress room, _) = await CreatedOn(New.SiloAddress, new FakeGateway(Client.Grains));
+
+        Assert.Equal("RoomRejectedException: The room is full.", await Old.Refuse(room));
+    }
 }

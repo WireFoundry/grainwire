@@ -163,7 +163,7 @@ the subscriptions end, so an endless response would hold up the stop until the h
 
 ## Upgrading from 0.1.0-preview.1
 
-Silos and gateways of 0.1.0-preview.1 and of 0.1.0-preview.2 can run in one cluster while you replace them one by one: members,
+Silos and gateways of 0.1.0-preview.1 and of a later version can run in one cluster while you replace them one by one: members,
 commands and saved rooms work in both directions.
 
 [Events for server code](rooms.md#events-for-server-code) are the exception, since the older version does not know them. **Upgrade

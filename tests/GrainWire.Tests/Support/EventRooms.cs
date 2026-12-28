@@ -114,6 +114,12 @@ internal interface IScriptedRoom : IGrainWithStringKey
     /// <returns>The name of the first exception's type, which ends it, or null when there was none.</returns>
     Task<string?> Execute(int times);
 
+    /// <summary>
+    /// Runs <see cref="RoomScript.Run"/> through <c>ExecuteAsync</c>, as a grain method of an app does: what it throws goes to
+    /// the caller.
+    /// </summary>
+    Task Change();
+
     /// <summary>What the dashboard is shown of the room's state and members, as JSON, without the times of joining.</summary>
     Task<string> Inspect();
 }
@@ -185,6 +191,8 @@ public abstract class ScriptedRoom : RoomGrain<AnnouncerState>, IScriptedRoom
             return ex.GetType().Name;
         }
     }
+
+    Task IScriptedRoom.Change() => ExecuteAsync(() => Script.Run(this));
 
     Task<string> IScriptedRoom.Inspect()
     {

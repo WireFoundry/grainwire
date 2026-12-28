@@ -32,6 +32,20 @@ app.MapGrainWire();
 app.MapPost("/add/{id}/{by:int}", async (string id, int by, IRoomCommands rooms) =>
     (await rooms.SendAsync(new RoomAddress(UpgradeRoom.Type, id), "add", by)).Status.ToString());
 
+// A call of the room's own grain method from this version. It answers the exception that the caller gets.
+app.MapPost("/refuse/{id}", async (string id, IGrainFactory grains) =>
+{
+    try
+    {
+        await grains.GetGrain<IUpgradeRoom>(new RoomAddress(UpgradeRoom.Type, id).ToGrainId()).Refuse();
+        return "";
+    }
+    catch (Exception ex)
+    {
+        return $"{ex.GetType().Name}: {ex.Message}";
+    }
+});
+
 await app.StartAsync();
 Console.WriteLine("ready " + app.Services.GetRequiredService<ILocalSiloDetails>().SiloAddress.ToParsableString());
 await Console.In.ReadToEndAsync();

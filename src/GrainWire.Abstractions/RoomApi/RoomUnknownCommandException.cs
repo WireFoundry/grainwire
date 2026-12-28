@@ -4,11 +4,20 @@ namespace GrainWire;
 /// Thrown by <see cref="RoomGrain{TState}.UnknownCommand"/>: the room has no command of this name. The sender gets the
 /// same <c>unknown-command</c> error as for a command with no handler, and nothing the command did is kept or sent.
 /// </summary>
-/// <param name="command">The command name the room does not know.</param>
-public sealed class RoomUnknownCommandException(string command) : Exception($"This room has no command '{command}'.")
+public sealed class RoomUnknownCommandException : Exception
 {
+    // In Data, which crosses a grain call: see RoomExceptionCodec.
+    private const string CommandKey = "GrainWire.Command";
+
+    /// <summary>
+    /// Creates the exception.
+    /// </summary>
+    /// <param name="command">The command name the room does not know.</param>
+    public RoomUnknownCommandException(string command)
+        : base($"This room has no command '{command}'.") => Data[CommandKey] = command;
+
     /// <summary>
     /// The command name the room does not know.
     /// </summary>
-    public string Command { get; } = command;
+    public string Command => Data[CommandKey] as string ?? "";
 }

@@ -11,12 +11,21 @@ public sealed class UpgradeState
     [Id(0)] public int Value { get; set; }
 }
 
+/// <summary>The room's own grain method. The aliases let the processes of both versions send the same call.</summary>
+[Alias("upgrade-room")]
+public interface IUpgradeRoom : IGrainWithStringKey
+{
+    /// <summary>Rejects, whatever it is asked.</summary>
+    [Alias("refuse")]
+    Task Refuse();
+}
+
 /// <summary>
 /// A stored room that a silo of 0.1.0-preview.1 (tests/GrainWire.PreviewSilo, which compiles this file too) and one of this
 /// version both have. Only here does it tell server code what has changed.
 /// </summary>
 [RoomType(Type)]
-public sealed class UpgradeRoom : RoomGrain<UpgradeState>
+public sealed class UpgradeRoom : RoomGrain<UpgradeState>, IUpgradeRoom
 {
     public const string Type = "upgrade";
     public const string Topic = "task-1";
@@ -49,6 +58,8 @@ public sealed class UpgradeRoom : RoomGrain<UpgradeState>
 
     [OnMessage("read", From = CommandSenders.Any)]
     public int Read(PlayerId player) => State.Value;
+
+    public Task Refuse() => ExecuteAsync(() => throw new RoomRejectedException("The room is full.", "full"));
 
     /// <summary>Lets the room go on on another silo, as Orleans does when it spreads the grains of a cluster.</summary>
     [OnMessage("move", From = CommandSenders.Any)]

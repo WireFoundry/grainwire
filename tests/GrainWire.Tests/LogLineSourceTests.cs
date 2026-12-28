@@ -34,7 +34,6 @@ public sealed partial class LogLineSourceTests
         ("GrainWire.Server/Internal/RequestPump.cs", "Unhandled error while processing a message from {ClientId}."),
         ("GrainWire.Server/Internal/RequestPump.cs", "Could not clean up after {ClientId}."),
         ("GrainWire.Server/Internal/LeaseRenewalService.cs", "Lease renewal failed."),          // each room's own is caught
-        ("GrainWire.Server/Internal/LeaseRenewalService.cs", "Lease renewal canceled."),
         ("GrainWire.Dashboard/Internal/DashboardApi.cs", "A question of the GrainWire dashboard to the cluster failed"),
     ];
 
