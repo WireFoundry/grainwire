@@ -71,6 +71,13 @@ public sealed class OrderingEngine
     }
 
     /// <summary>
+    /// Call when a snapshot should have arrived (after a successful join) but may have been lost, and the server named no
+    /// incarnation.
+    /// </summary>
+    /// <param name="now">The current time.</param>
+    public void ExpectBaseline(long now) => ExpectBaseline(null, now);
+
+    /// <summary>
     /// Call when a snapshot should have arrived (after a successful join) but may have been lost.
     /// </summary>
     /// <param name="incarnation">

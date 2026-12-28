@@ -13,7 +13,8 @@
     An app that took a refusal to mean that nothing had changed can rely on that now.
   - Fixed: a room that was closed and created again while the client was away ended as `Lost` right after the client had
     joined the new one, when a command for the old one still waited for its reply. When the first snapshot of the new room is
-    lost, the client asks for it within a second instead of at the next check, up to 15 seconds later.
+    lost, the client asks for it within a second instead of at the next check, up to 15 seconds later. For this,
+    `OrderingEngine` has an overload `ExpectBaseline(incarnation, now)` in .NET, and `expectBaseline(now, ri)` in TypeScript.
   - Fixed: `rate-limited` and `too-many-requests`, limits that pass, ended a room that was being joined again, and failed a
     command that may have run. The room is joined a little later now, and the command is sent again until its time is up.
 
