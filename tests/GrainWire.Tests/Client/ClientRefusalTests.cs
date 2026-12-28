@@ -257,7 +257,7 @@ public sealed class ClientRefusalTests : IAsyncLifetime
     [InlineData("rate-limited", false)]
     public async Task C44_A_command_has_the_same_outcome_whichever_of_a_refusal_and_a_limit_comes_first(string limit, bool refusalIsFirst)
     {
-        (GrainWireClient client, Room<Counter> room) = await Join(retryInterval: s_soon);
+        (GrainWireClient client, Room<Counter> room) = await Join(retryInterval: s_soon, requestTimeout: TimeSpan.FromMinutes(1));
         Task<int> adding = room.RequestAsync<int>("add");
         Published command = await _gateway.Next("cmd/add");
         await _gateway.Disconnect(client.ClientId);
@@ -272,18 +272,26 @@ public sealed class ClientRefusalTests : IAsyncLifetime
             answered++;
         }
 
-        // From here on the client sends no more. One copy may be on its way already.
+        // The client sends no more once it has read this. It may send one copy before.
         await Refuse(client, command, "not-committed");
         answered++;
-        await Task.Delay(2 * s_soon);
         int copies = Copies(command);
-        for (; answered < copies; answered++)
+        DateTime deadline = DateTime.UtcNow + s_patience;
+        while (!adding.IsCompleted && DateTime.UtcNow < deadline)
         {
-            await Refuse(client, command, refusalIsFirst ? limit : "not-committed");
+            if (answered < Copies(command))
+            {
+                await Refuse(client, command, refusalIsFirst ? limit : "not-committed");
+                answered++;
+            }
+            else
+            {
+                await Task.Delay(10);
+            }
         }
 
         Assert.Equal("not-committed", await UnknownAfter(adding, command));
-        Assert.Equal(copies, Copies(command));
+        Assert.InRange(Copies(command), copies, copies + 1);
     }
 
     [Fact]
