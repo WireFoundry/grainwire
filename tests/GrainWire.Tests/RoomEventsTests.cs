@@ -1,4 +1,4 @@
-using GrainWire.Internal;
+﻿using GrainWire.Internal;
 using GrainWire.Tests.Support;
 using static GrainWire.Tests.Support.Polling;
 

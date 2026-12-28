@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using GrainWire.Internal;
 using GrainWire.Protocol;
 using GrainWire.Tests.Support;
