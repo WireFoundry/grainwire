@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-preview.3
 
 - The heist sample can be put online: a `Dockerfile` for the page and the server, limits for all players together, for
   each address and for the heists at once (`Nightjar:MaxConnections`, `Nightjar:MaxConnectionsPerAddress`,
