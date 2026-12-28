@@ -473,22 +473,21 @@ public sealed class ClientProtocolTests : IAsyncLifetime
     [Fact]
     public async Task A_request_that_never_gets_a_reply_ends_as_unknown_not_as_rejected()
     {
-        GrainWireClient client = await Connect(options =>
-        {
-            options.RetryInterval = TimeSpan.FromMilliseconds(150);
-            options.RequestTimeout = TimeSpan.FromMilliseconds(700);
-        });
+        GrainWireClient client = await Connect(options => options.RetryInterval = TimeSpan.FromMilliseconds(150));
         Room<Counter> room = await Join(client);
 
+        // Only now: the join is to succeed, however slow the machine is.
+        client.Options.RequestTimeout = TimeSpan.FromMilliseconds(700);
         Task<int> adding = room.RequestAsync<int>("add", new { Amount = 5 });
         Published sent = await _gateway.Next("cmd/add");
         OutcomeUnknownException unknown = await Assert.ThrowsAsync<OutcomeUnknownException>(() => adding.WaitAsync(s_patience));
         Assert.Equal(sent.CommandId, unknown.CommandId);
         Assert.False(room.IsClosed);
 
-        // A timeout of its own, shorter than the client's.
+        // A timeout of its own. The client's would not end the request before the test gives up.
+        client.Options.RequestTimeout = TimeSpan.FromMinutes(5);
         Task quick = room.RequestAsync("add", timeout: TimeSpan.FromMilliseconds(200));
-        await Assert.ThrowsAsync<OutcomeUnknownException>(() => quick.WaitAsync(TimeSpan.FromMilliseconds(600)));
+        await Assert.ThrowsAsync<OutcomeUnknownException>(() => quick.WaitAsync(s_patience));
     }
 
     [Fact]
@@ -948,9 +947,12 @@ public sealed class ClientProtocolTests : IAsyncLifetime
         await Assert.ThrowsAsync<OutcomeUnknownException>(() => lost.WaitAsync(s_patience));
         await _gateway.Next("sys/leave");
 
+        // This join is to succeed, however slow the machine is. A copy of the leave that was sent before it has arrived
+        // before it as well, so the leaves are counted once the join is there.
+        client.Options.RequestTimeout = s_patience;
         Task<Room<Counter>> joining = client.JoinAsync<Counter>("counter", "r1");
-        int leaves = Sent("/sys/leave");
         await Until(() => _gateway.All()[^1].Topic.EndsWith("/sys/join", StringComparison.Ordinal), "the new join");
+        int leaves = Sent("/sys/leave");
         await _gateway.Snapshot(client.ClientId, at: 0, value: 0);
         await _gateway.Reply(client.ClientId, _gateway.All()[^1].CommandId, code: "joined");
         await joining.WaitAsync(s_patience);
@@ -1074,13 +1076,16 @@ public sealed class ClientProtocolTests : IAsyncLifetime
     [Fact]
     public async Task A_rejoin_that_gets_no_reply_at_all_is_tried_again()
     {
-        GrainWireClient client = await Connect(options => options.RequestTimeout = TimeSpan.FromSeconds(1));
+        GrainWireClient client = await Connect();
         Room<Counter> room = await Join(client);
         ConcurrentQueue<string> seen = Watch(room);
+        client.Options.RequestTimeout = TimeSpan.FromSeconds(1);
         await _gateway.Disconnect(client.ClientId);
 
-        // The first attempt is never answered. Once it has timed out, the room is joined with a new request.
+        // The first attempt is never answered. Once it has timed out, the room is joined with a new request, which is to
+        // succeed, however slow the machine is. The time of the first is fixed by now.
         Published first = await _gateway.Next("sys/join");
+        client.Options.RequestTimeout = s_patience;
         Published second = await _gateway.Next("sys/join");
         Assert.NotEqual(first.CommandId, second.CommandId);
         await _gateway.Snapshot(client.ClientId, at: 2, value: 2);
