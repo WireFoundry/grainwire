@@ -2,6 +2,8 @@
 using System.Text.Json;
 using GrainWire.Internal;
 using GrainWire.Protocol;
+using Microsoft.Extensions.Configuration;
+using Orleans.Runtime.Placement;
 using Orleans.TestingHost;
 
 namespace GrainWire.Tests.Support;
@@ -24,11 +26,17 @@ public sealed class ClusterFixture : IAsyncLifetime
     {
         TestClusterBuilder builder = new(1);
         builder.AddSiloBuilderConfigurator<SiloConfigurator>();
+        builder.AddClientBuilderConfigurator<ClientConfigurator>();
         Cluster = builder.Build();
         await Cluster.DeployAsync();
     }
 
     public async Task DisposeAsync() => await Cluster.DisposeAsync();
+
+    private sealed class ClientConfigurator : IClientBuilderConfigurator
+    {
+        public void Configure(IConfiguration configuration, IClientBuilder clientBuilder) => clientBuilder.AddGrainWireClient();
+    }
 
     private sealed class SiloConfigurator : ISiloConfigurator
     {
@@ -39,6 +47,7 @@ public sealed class ClusterFixture : IAsyncLifetime
             {
                 FilterRooms.Configure(gw);
                 RulesRooms.Configure(gw);
+                EventRooms.Configure(gw);
             });
             PayloadRoomLog.AddTo(siloBuilder.Services);
             FilteredRoomLog.AddTo(siloBuilder.Services);
@@ -142,6 +151,9 @@ public sealed class FakeGateway : IGatewayObserver
         }
     }
 
+    /// <summary>A room by a grain interface of its own.</summary>
+    public T Grain<T>(RoomAddress room) where T : IGrainWithStringKey => _grains.GetGrain<T>(room.ToGrainId());
+
     public IRoomGrain Room(RoomAddress room) => _grains.GetGrain<IRoomGrain>(room.ToGrainId());
 
     public Task<RoomReply> Join(RoomAddress room, string player, string clientId, bool create = true, object? options = null, object? data = null, long generation = 1, string? incarnation = null, long? history = null) =>
@@ -157,6 +169,13 @@ public sealed class FakeGateway : IGatewayObserver
             Incarnation = incarnation,
             History = history,
         });
+
+    /// <summary>
+    /// Joins a room whose silo has gone away, once the cluster has noticed that. The room is active on another silo then, or
+    /// the reply says that there is none.
+    /// </summary>
+    public Task<RoomReply> JoinOnceReachable(RoomAddress room, string player, string clientId) =>
+        Polling.Patiently(_ => Join(room, player, clientId, create: false));
 
     public Task<RoomReply> Command(RoomAddress room, string player, string clientId, string name, object? payload = null, string? commandId = null, string? incarnation = null, long generation = 1) =>
         Room(room).Command(new CommandRequest
@@ -219,4 +238,17 @@ public sealed class FakeGateway : IGatewayObserver
 public static class Rooms
 {
     public static RoomAddress New(string type) => new(type, Guid.NewGuid().ToString("N"));
+
+    /// <summary>
+    /// Makes calls that activate their room on the silo given, when the room is not active yet and that silo has its type.
+    /// </summary>
+    /// <param name="silo">The silo.</param>
+    /// <param name="calls">The calls.</param>
+    /// <returns>What the calls return.</returns>
+    public static async Task<T> PlacedOn<T>(SiloAddress silo, Func<Task<T>> calls)
+    {
+        // Set in this method only: what an async method changes there is gone for its caller.
+        RequestContext.Set(IPlacementDirector.PlacementHintKey, silo);
+        return await calls();
+    }
 }

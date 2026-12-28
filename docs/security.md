@@ -48,6 +48,11 @@
   browser cannot send an admin command. The server has no role, so a handler that allows it skips
   its `Roles` check for it: mark a handler `Any` only when what it does is safe for both. Server
   commands never reach `OnCommand`.
+- **Events for server code never reach a client.** What a room sends with `SendToServer` goes only to processes of the cluster
+  that have subscribed with `IRoomEvents`, never to a gateway's connections, and no client can subscribe to it. The room does
+  not ask for whom a process listens: it trusts server code, as it does for commands. So an endpoint that passes these events
+  on has to check its caller, before it subscribes and again whenever that may have changed: a subscription does not end
+  because a user was removed from the room or signed out.
 - **A kept event is read only by a member it was addressed to.** That is a member a `Broadcast`
   did not except, or the member a `SendTo` named. A member who joins later can read the public
   events kept before they joined, so do not keep (`keep: true`) a broadcast that later members
@@ -644,6 +649,30 @@ there. Neither closes the connection, as a single message over the limit does.
 
 When a limit pushes many stored blocks out at once, a room deletes at most 16 of them with each
 operation that commits, and all that are left when it closes.
+
+### Events for server code
+
+What a room sends to [server code that listens](rooms.md#events-for-server-code) is bounded at every step. These limits cannot
+be set.
+
+| Limit | Value | When it is exceeded |
+|---|---|---|
+| Events one operation sends | 64, with 256 KiB of payloads together | `SendToServer` throws `InvalidOperationException`, and that event is not sent. A command that lets the exception through fails and sends nothing. |
+| Processes that listen to one room | 64 | `SubscribeAsync` throws `RoomEventsRefusedException` with the code `too-many-subscriptions`. |
+| Subscriptions to one room | 4,096 | The same. |
+| Subscriptions of one process | 10,000 | The same, without asking the room. |
+| What waits in one subscription | 256 events, with 256 KiB of payloads together | The subscription ends as `Overflow`, and what waits in it is dropped. |
+| What waits in all subscriptions of one process | 64 MiB of payloads | The subscription that the next event is for ends as `Overflow`. |
+
+- **A subscription for each HTTP request lets callers use up these limits.** 4,096 requests that stay open on one room, or 10,000 on
+  one process, leave none for the others. Bound them for each user, as with ASP.NET Core's rate limiter (a concurrency
+  limiter), or let requests for the same room share one subscription.
+- **A slow reader costs memory, not time.** The room never waits for one. Its events wait in the process that listens, up to the
+  limits above.
+- **A subscription that has ended still counts for the 64 MiB** while events that nobody has read wait in it. Dispose every
+  subscription.
+- **A process that died is forgotten** once the room has not heard from it for its `LeaseTimeout`, 30 seconds at the latest by
+  default. Until then it counts for the limits of the room.
 
 ## Reporting a vulnerability
 

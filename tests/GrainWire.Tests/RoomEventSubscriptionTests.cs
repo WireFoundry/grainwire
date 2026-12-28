@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using GrainWire.Internal;
 
 namespace GrainWire.Tests;
 
@@ -13,8 +14,11 @@ public class RoomEventSubscriptionTests
 
     private readonly ConcurrentQueue<RoomEventsEnd?> _ended = new();
 
+    // What waits in all subscriptions of the process.
+    private readonly WaitingPayloads _all = new();
+
     private RoomEventSubscription Subscribe() =>
-        new(s_room, "i1", "task-1", new JsonRoomSerializer(), subscription => _ended.Enqueue(subscription.End));
+        new(s_room, "i1", "task-1", new JsonRoomSerializer(), _all, subscription => _ended.Enqueue(subscription.End));
 
     private static bool Offer(RoomEventSubscription subscription, int revision) =>
         subscription.Offer("changed", new JsonRoomSerializer().Serialize(revision));

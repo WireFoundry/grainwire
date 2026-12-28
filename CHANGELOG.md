@@ -2,19 +2,36 @@
 
 ## Unreleased
 
-- The NuGet packages have an icon on nuget.org and in package managers.
 - The heist sample can be put online: a `Dockerfile` for the page and the server, limits for all players together, for
   each address and for the heists at once (`Nightjar:MaxConnections`, `Nightjar:MaxConnectionsPerAddress`,
   `Nightjar:MaxHeists`), and a Compose file for a server of your own (`samples/Nightjar/README.md`).
-- `GrainWire.Abstractions`: the contract of a room's events for server code. It is not usable yet: `SendToServer` throws
-  `NotSupportedException`, and no host registers `IRoomEvents`.
+
+## 0.1.0-preview.2
+
+A room can now tell server code what has changed. Of the packages released here, only the code of
+`GrainWire.Abstractions` changed. The others, `@grainwire/client` among them, come with it because they share one version.
+
+- `GrainWire.Abstractions`: a room's events for server code. `AddGrainWire` and `AddGrainWireClient` register `IRoomEvents`.
   - New: `RoomGrain.SendToServer(topic, name, data)`, `IRoomEvents.SubscribeAsync(room, incarnation, topic)`,
-    `RoomEventSubscription`, `RoomServerEvent`, `RoomEventsEnd` and `RoomEventsRefusedException`. A room will tell server
-    code what has changed, after its commit and only what it sends to a topic. See
-    [the design](docs/specs/2026-12-27-room-events-for-server-code-amendment-design.md). A room that already has a method
+    `RoomEventSubscription`, `RoomServerEvent`, `RoomEventsEnd` and `RoomEventsRefusedException`. A room tells server
+    code what has changed, after its commit and only what it sends to a topic. One operation sends at most 64 of these
+    events, with at most 256 KiB of payloads. A subscription never goes on with a known gap: it ends, and says why. See
+    [Events for server code](docs/rooms.md#events-for-server-code). Upgrade every silo from 0.1.0-preview.1 before the first
+    process that subscribes ([Hosting](docs/hosting.md#upgrading-from-010-preview1)). A room that already has a method
     `SendToServer` with the same parameters gets the compiler warning CS0108.
+  - New: the meter `GrainWire` reports who listens to the rooms of a silo, and the subscriptions of a process, how they ended
+    and what an overflow dropped. So a host that is only an Orleans client has this meter too. See
+    [Metrics](docs/metrics.md#events-for-server-code).
   - Fixed: `RoomAddress.IsValidSegment` accepted a name that ends with a line break. Server code could so name a room or
     a command that no client can.
+- The NuGet packages have an icon on nuget.org and in package managers.
+- The client for Python ([#102](https://github.com/WireFoundry/grainwire/issues/102)): a command that may have run, or may
+  run yet, is no longer reported as refused when only one of its copies was, a command for a room that was created again
+  does not end the new one, and a limit of the gateway that passes ends no room. It takes `websockets` 15 to 17. See its
+  [changelog](clients/python/CHANGELOG.md).
+- The client for Python is tested as the wheel a user installs, on Python 3.11 to 3.15. CI keeps the wheel with a record of
+  the gateway's commit, the protocol version and what the tests passed with
+  ([#109](https://github.com/WireFoundry/grainwire/issues/109)). It is not on PyPI yet.
 
 ## 0.1.0-preview.1
 

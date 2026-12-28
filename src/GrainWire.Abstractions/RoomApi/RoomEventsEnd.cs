@@ -24,8 +24,8 @@ public enum RoomEventsEnd
     Interrupted = 2,
 
     /// <summary>
-    /// The room was closed, or was lost with its silo because it has no storage. This incarnation of it sends nothing
-    /// any more, and subscribing to it again is refused.
+    /// The room was closed, or has no storage and was deactivated or lost with its silo. This incarnation of it sends
+    /// nothing any more, and subscribing to it again is refused.
     /// </summary>
     RoomClosed = 3,
 }

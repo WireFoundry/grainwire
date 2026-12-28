@@ -78,8 +78,9 @@ in JSON, so it can be turned on one gateway at a time. Give every silo and gatew
 `GrainWireLogOptions` too, so that their log lines name one room by the same value
 ([Logs](security.md#logs)).
 `AddGrainWireClient` is in the `GrainWire` namespace (package `GrainWire.Abstractions`). It also
-registers `IRoomCommands`, so any app that is an Orleans client, with or without a gateway, can send
-rooms commands ([Commands from the server](rooms.md#commands-from-the-server)).
+registers `IRoomCommands` and `IRoomEvents`, so any app that is an Orleans client, with or without a gateway, can send
+rooms commands ([Commands from the server](rooms.md#commands-from-the-server)) and hear what they tell server code
+([Events for server code](rooms.md#events-for-server-code)).
 
 ## The dashboard
 
@@ -124,7 +125,8 @@ to whatever collects its metrics; a meter the host does not have reports nothing
 |---|---|
 | One process: a silo with the gateway | `GrainWire` (the rooms), `GrainWire.Server` (the gateway), `MqttWire.Server` (connections, messages and bytes) |
 | A silo without a gateway | `GrainWire` |
-| A gateway that is only an Orleans client | `GrainWire.Server`, `MqttWire.Server` |
+| A gateway that is only an Orleans client | `GrainWire.Server`, `MqttWire.Server`, and `GrainWire` for the [events its own code listens to](metrics.md#events-for-server-code) |
+| Another Orleans client with `AddGrainWireClient()` | `GrainWire`, for the same |
 | A player's process on `GrainWire.Client` | `GrainWire.Client` |
 
 ```csharp
@@ -146,10 +148,34 @@ on; [Metrics](metrics.md#connections-messages-and-bytes-mqttwires-meter) says ho
 | A gateway (or a silo that contains one) | Its clients reconnect to another gateway and get a snapshot. Rooms show them as "reconnecting" in the meantime. A gateway that stops normally closes every connection with reason code `0x8B` (server shutting down), then gives the requests it had already accepted at most 5 seconds in total to finish. What a room was not told by then is repaired by its lease, as when a gateway dies. |
 | A silo, persistent rooms | The rooms are re-activated on another silo from their last save. Gateways re-attach their connections within one lease interval (10 s by default) and clients get a snapshot, without reconnecting. |
 | A silo, in-memory rooms | Those rooms are lost. Their clients are told. |
+| A silo, in-memory rooms on the other silos | Some of them can be lost too. With Orleans' default grain directory, each silo holds the directory's entries of a part of all grains, and Orleans deactivates the grains whose entry was on the silo that stopped, wherever they are. A persistent room starts again from its last save. Give a room type a storage provider when it has to live through a deployment. |
+| A silo, [events for server code](rooms.md#events-for-server-code) | The subscriptions to its rooms end: as `Interrupted` for a persistent room, which can be subscribed to again, and as `RoomClosed` for an in-memory one. A process that is a silo is usually told at once. One that is only an Orleans client may find out with its next renewal, within 10 seconds: a silo that stops sends its clients away before its rooms. |
+| A silo through which an Orleans client hears those events | The client hears nothing until it next calls the cluster through another silo, which its next renewal does, within 10 seconds. The rooms may be on silos that go on, so the subscriptions can go on too, and what was sent meanwhile is lost without a sign. A process that is a silo itself is not affected. |
+| A process that listens to those events | Its subscriptions end as `Disposed` when it stops normally, and the rooms are told. When it dies, the rooms forget it once they have not heard from it for `RoomOptions.LeaseTimeout`, 30 seconds at the latest by default. |
 
 Gateways renew a lease with every room they hold connections in, every 10 seconds
 (`LeaseRenewInterval`). A room treats a gateway it has not heard from for 25 seconds
 (`RoomOptions.LeaseTimeout`) as gone. Keep the renew interval well under the timeout.
+
+An endpoint that streams [events for server code](rooms.md#events-for-server-code) should also watch
+`IHostApplicationLifetime.ApplicationStopping`. ASP.NET Core waits for its open requests before Orleans stops, and only then do
+the subscriptions end, so an endless response would hold up the stop until the host's `ShutdownTimeout`.
+
+## Upgrading from 0.1.0-preview.1
+
+Silos and gateways of 0.1.0-preview.1 and of 0.1.0-preview.2 can run in one cluster while you replace them one by one: members,
+commands and saved rooms work in both directions.
+
+[Events for server code](rooms.md#events-for-server-code) are the exception, since the older version does not know them. **Upgrade
+every silo before the first process that subscribes.** Until then:
+
+- `SubscribeAsync` throws an exception from Orleans for a room that is active on an older silo. It does so for a room on a new silo
+  too when the call goes through an older one, as an Orleans client's calls do for a part of the rooms.
+- A subscription that was confirmed can miss events without a sign, when what the room sends reaches the process through an older
+  silo.
+- A subscription whose room moves to an older silo ends as `Interrupted`, at the latest once the room's `LeaseTimeout` has passed.
+- A call that a process makes right after it has tried to subscribe can wait until its next call: Orleans leaves what follows a
+  message it cannot read until more arrives on that connection.
 
 ## Saving rooms
 

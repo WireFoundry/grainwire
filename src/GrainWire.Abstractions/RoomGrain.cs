@@ -50,6 +50,11 @@ namespace GrainWire;
 /// A room that keeps nothing has no history: the record's field stays null and <c>_history</c> is never created.
 /// </description></item>
 /// <item><description>
+/// <b>Events for server code.</b> What <see cref="SendToServer"/> sends is in the same scopes, but in a list of its own:
+/// it is no <c>OutEvent</c>, so it never gets a sequence number or a history position and never meets a gateway. After
+/// the save it goes to the processes in <c>_eventRegistrations</c>.
+/// </description></item>
+/// <item><description>
 /// <b>Incarnation and epoch.</b> The incarnation is a new id each time the room is created, so a client can tell a
 /// closed-and-recreated room from the one it knew. The epoch is a new id on every activation; per-member sequence
 /// numbers restart with it, so a client's position is (incarnation, epoch, seq).
@@ -60,10 +65,20 @@ namespace GrainWire;
 /// The type of the room's state. It must be a class with a parameterless constructor, and it must be serializable
 /// when the room type has a storage provider.
 /// </typeparam>
-public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICommandRoom where TState : class, new()
+public abstract class RoomGrain<TState> : Grain, IRoomGrain, IRoomEventGrain, IInspectedRoom, ICommandRoom where TState : class, new()
 {
     private const string StateName = "grainwire-room";
+
+    // What one operation may send to server code. One operation always fits into a subscription that has nothing waiting
+    // (RoomEventSubscription.MaxWaitingEvents and MaxWaitingBytes).
+    private const int MaxServerEvents = 64;
+    private const int MaxServerEventBytes = 256 * 1024;
+
     private static readonly IReadOnlyDictionary<string, string> s_noClaims = new Dictionary<string, string>();
+
+    // The guarded call that the running code belongs to (Scope.Origin). It flows with the code through every await, also
+    // into work that nobody waits for, so SendToServer can tell such work from the call that has the room now.
+    private static readonly AsyncLocal<object?> s_origin = new();
 
     private readonly RoomTypeInfo _info;
     private readonly RoomOptions _options;
@@ -93,6 +108,9 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
 
     // Gateways that have talked to this room recently: where to deliver events and when they last checked in.
     private readonly Dictionary<string, GatewayLease> _gateways = new(StringComparer.Ordinal);
+
+    // The processes that listen to the room's events for server code. Null until one subscribes.
+    private RoomEventRegistrations? _eventRegistrations;
 
     // Connections that ended a short while ago, so that a lease renewal made before does not attach them again. Null
     // while there is none.
@@ -466,13 +484,15 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>Not available yet.</b> This is the contract: the method checks its arguments and then throws
-    /// <see cref="NotSupportedException"/>, so that no event is dropped without a word.
+    /// The event is a hint: it may be lost, come twice or come out of order, and is never kept. Give the payload a
+    /// revision, and keep in <see cref="State"/> what a subscriber has to be able to read again. An event sent in the
+    /// operation that ends the room is dropped: subscribers are told that the room has closed. A command that fails sends
+    /// nothing, also not what <see cref="OnPresenceChanged"/> sent because the command attached its sender.
     /// </para>
     /// <para>
-    /// The event is a hint: it may be lost, come twice or come out of order, and is never kept. Give the payload a
-    /// revision, and keep in <see cref="State"/> what a subscriber has to be able to read again. An event sent in an
-    /// operation that closes the room is dropped: subscribers are told that the room has closed.
+    /// The payload is written at once, also when nobody listens, so one that cannot be written fails here. One operation
+    /// sends at most 64 of these events, with at most 256 KiB of payloads together. The handler, the hooks that run with it
+    /// and <see cref="ExecuteAsync"/> inside them count together; what a failed hook sent does not count.
     /// </para>
     /// </remarks>
     /// <param name="topic">
@@ -482,11 +502,14 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
     /// <param name="name">The event name. 1 to 128 characters of <c>[A-Za-z0-9_.~-]</c>.</param>
     /// <param name="data">The event payload, or <see langword="null"/> for none.</param>
     /// <exception cref="ArgumentException">The topic or the name is not valid.</exception>
-    /// <exception cref="InvalidOperationException">Called outside a command, hook or <see cref="ExecuteAsync"/>.</exception>
-    /// <exception cref="NotSupportedException">Always, until rooms can send these events.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// Called outside a command, hook or <see cref="ExecuteAsync"/>, or by work that one of them left running and that
+    /// goes on after it has ended, also when the room is in a later operation by then. Or the operation has reached its
+    /// limit of events or bytes: this event is not sent, those before it still are if the caller catches the exception.
+    /// </exception>
     protected void SendToServer(string topic, string name, object? data = null)
     {
-        _ = CurrentScope();
+        Scope scope = CurrentScope();
         if (!RoomAddress.IsValidSegment(topic))
         {
             throw new ArgumentException("A topic is 1 to 128 characters of [A-Za-z0-9_.~-].", nameof(topic));
@@ -497,7 +520,25 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
             throw new ArgumentException("The name of an event for the server is 1 to 128 characters of [A-Za-z0-9_.~-].", nameof(name));
         }
 
-        throw new NotSupportedException("Rooms cannot send events to server code yet: SendToServer is only declared.");
+        if (scope.Origin is null || !ReferenceEquals(scope.Origin, s_origin.Value))
+        {
+            // Work that a handler or hook did not wait for. The room is saving by now, runs a hook or is in a later
+            // operation, and this event would go out with a commit that is not its own.
+            throw new InvalidOperationException(
+                "The handler or hook that this work belongs to has ended: await what sends to the server before it returns.");
+        }
+
+        byte[]? payload = _serializer.Serialize(data);
+        int bytes = payload?.Length ?? 0;
+        if (scope.ServerEventCount >= MaxServerEvents || bytes > MaxServerEventBytes - scope.ServerEventBytes)
+        {
+            throw new InvalidOperationException(
+                $"One operation sends at most {MaxServerEvents} events with {MaxServerEventBytes} bytes of payloads together to the server.");
+        }
+
+        (scope.ServerEvents ??= []).Add((topic, name, payload));
+        scope.ServerEventCount++;
+        scope.ServerEventBytes += bytes;
     }
 
     /// <summary>
@@ -1038,6 +1079,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
                 // changed presence, and those events must still go out. A failure is not recorded for de-duplication,
                 // so a retry runs the handler again.
                 reply = FailureReply(failure, Wire.Codes.Rejected, request.Name, ProblemKind.Command, player);
+                op.CommandFailed = true;
 
                 // A commit that fails is an error, unless the handler's own failure is what made it fail: an
                 // unreadable payload that the room could not undo is still the client's rejection.
@@ -1460,6 +1502,79 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
         return reply;
     }
 
+    // ---------------------------------------------------------------- server code that listens
+    //
+    // None of these is an operation: they change nothing but who listens. They have the room's turn like every call, so
+    // an operation that begins after a subscription was registered sends to it.
+
+    /// <inheritdoc />
+    Task<RoomEventSubscribeReply> IRoomEventGrain.SubscribeEvents(RoomEventSubscribeRequest request)
+    {
+        RoomEventSubscribeReply reply = new() { Lease = RoomEventRegistrations.LeaseFor(_options.LeaseTimeout) };
+        if (!Record.Exists)
+        {
+            DeactivateOnIdle();
+            reply.Refusal = Wire.Codes.RoomNotFound;
+        }
+        else if (request.Incarnation != Record.Incarnation)
+        {
+            reply.Refusal = Wire.Codes.StaleRoom;
+        }
+        else
+        {
+            _eventRegistrations ??= new RoomEventRegistrations(LogAddress, request.Incarnation, _time);
+            if (!_eventRegistrations.TryAdd(request))
+            {
+                reply.Refusal = RoomEventsRefusedException.TooManySubscriptions;
+            }
+
+            CountListeners(_eventRegistrations);
+        }
+
+        return Task.FromResult(reply);
+    }
+
+    /// <inheritdoc />
+    Task<RoomEventRenewReply> IRoomEventGrain.RenewEvents(RoomEventRenewRequest request)
+    {
+        RoomEventRenewReply reply = new() { Lease = RoomEventRegistrations.LeaseFor(_options.LeaseTimeout) };
+        if (!Record.Exists)
+        {
+            DeactivateOnIdle();
+        }
+        else if (request.Incarnation == Record.Incarnation)
+        {
+            reply.RoomExists = true;
+            if (_eventRegistrations is { } registrations)
+            {
+                reply.Unknown = registrations.Renew(request);
+                CountListeners(registrations);
+            }
+            else
+            {
+                reply.Unknown = [.. request.Numbers, .. request.Pending];
+            }
+        }
+
+        return Task.FromResult(reply);
+    }
+
+    /// <inheritdoc />
+    Task IRoomEventGrain.UnsubscribeEvents(RoomEventUnsubscribeRequest request)
+    {
+        if (!Record.Exists)
+        {
+            DeactivateOnIdle();
+        }
+        else if (_eventRegistrations is { } registrations && request.Incarnation == registrations.Incarnation)
+        {
+            registrations.Remove(request.ProcessId, request.Number);
+            CountListeners(registrations);
+        }
+
+        return Task.CompletedTask;
+    }
+
     // ---------------------------------------------------------------- the pipeline
 
     private RoomRecord<TState> Record => _storage is not null ? _storage.State : _memory;
@@ -1531,8 +1646,14 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
         // into the one around it.
         Operation op = _op!;
         Scope outer = op.Current;
-        Scope scope = new();
+        Scope scope = new()
+        {
+            Origin = new object(), ServerEventCount = outer.ServerEventCount, ServerEventBytes = outer.ServerEventBytes
+        };
         op.Current = scope;
+
+        // Seen by the body and by what it starts. The caller has its own value back when this method returns.
+        s_origin.Value = scope.Origin;
 
         // RollbackMode.Copy: deep-copy the state up front so a failure can restore it exactly. Costs a copy per
         // call; RollbackMode.None skips it and handles failure below instead.
@@ -1823,6 +1944,15 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
             Stamp(followUp, batches);
         }
 
+        // An in-memory room with nobody in it ceases to exist, unless it still has something to do.
+        bool abandoned = !scope.Close && _storage is null && record.Exists && record.Members.Count == 0 && !HoldsEmptyRoom;
+
+        // The room ends with this operation, so nobody listens any more to what it sent to the server.
+        if (scope.Close || abandoned)
+        {
+            EndListeners(RoomEventsEnd.RoomClosed);
+        }
+
         // Closing: every connection still attached gets a final "closed" notice in the same batches, then the
         // activation drops its runtime state and deactivates.
         if (scope.Close)
@@ -1856,6 +1986,14 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
         else
         {
             Send(batches);
+
+            // A command that failed sends nothing to the server, so neither does the presence hook that ran because the
+            // command attached its sender.
+            if (!op.CommandFailed && scope.ServerEvents is { } events && _eventRegistrations is { } registrations)
+            {
+                SendToListeners(registrations, events);
+            }
+
             if (record.History is { } trimmed && RoomHistoryLog.HasDropped(trimmed))
             {
                 // Blocks the limits pushed out of the index: their stored states go now that the record no longer
@@ -1870,9 +2008,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
                 await CommandLog().DeleteDroppedAsync(index);
             }
 
-            if (_storage is null && record.Exists && record.Members.Count == 0 && !HoldsEmptyRoom)
+            if (abandoned)
             {
-                // An in-memory room with nobody in it ceases to exist, unless it still has something to do.
                 _metrics.Closed(RoomType);
                 Teardown();
             }
@@ -2119,6 +2256,71 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
     }
 
     /// <summary>
+    /// Hands the events for server code to the processes that listen to their topics. Called once the operation has
+    /// committed, so nothing that goes wrong here fails it.
+    /// </summary>
+    private void SendToListeners(RoomEventRegistrations registrations, List<(string Topic, string Name, byte[]? Data)> events)
+    {
+        foreach ((IRoomEventObserver observer, RoomEventBatch batch) in registrations.Address(events))
+        {
+            HandToListener(observer, batch);
+        }
+    }
+
+    /// <summary>
+    /// Ends every subscription to the room's events and tells the processes, if they can be reached. One that misses it
+    /// learns it with its next renewal.
+    /// </summary>
+    private void EndListeners(RoomEventsEnd end)
+    {
+        if (_eventRegistrations is not { } registrations)
+        {
+            return;
+        }
+
+        foreach ((IRoomEventObserver observer, RoomEventBatch notice) in registrations.EndAll(end))
+        {
+            HandToListener(observer, notice);
+        }
+
+        CountListeners(registrations);
+    }
+
+    private void HandToListener(IRoomEventObserver observer, RoomEventBatch batch)
+    {
+        try
+        {
+            // One-way: the room does not wait for delivery, and nobody repairs a lost batch.
+            _ = observer.Deliver(batch);
+        }
+        catch (Exception ex)
+        {
+            // At this level, and checked first, for the reasons in Send.
+            if (_log.IsEnabled(LogLevel.Debug))
+            {
+                _log.LogDebug(LogIds.Exception(ex, LogAddress),
+                    "Room {RoomType}/{Room} could not hand events for server code to a process that listens.", RoomType,
+                    LogIds.Room(LogAddress));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Brings the silo's counts of listeners in line with the room, after each change of its registrations, and lets go of
+    /// them when nobody listens any more.
+    /// </summary>
+    private void CountListeners(RoomEventRegistrations registrations)
+    {
+        (int processes, int subscriptions) = registrations.Counted;
+        _table.CountListeners(RoomType, registrations.Processes - processes, registrations.Subscriptions - subscriptions);
+        registrations.Counted = (registrations.Processes, registrations.Subscriptions);
+        if (registrations.Processes == 0)
+        {
+            _eventRegistrations = null;
+        }
+    }
+
+    /// <summary>
     /// Replaces the in-memory record with the last saved one, then realigns presence and timers with it.
     /// </summary>
     /// <returns>False when the saved state could not be read: the record in memory is then not the stored one.</returns>
@@ -2135,6 +2337,13 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
             if (Record.Exists)
             {
                 _summary.Creating = false;
+            }
+
+            // A room can turn out to be gone, or to be another one: a delete that worked and was reported as failed, or
+            // another activation that closed it. Its listeners were the old room's.
+            if (_eventRegistrations is { } listened && (!Record.Exists || Record.Incarnation != listened.Incarnation))
+            {
+                EndListeners(RoomEventsEnd.RoomClosed);
             }
         }
         catch (Exception ex)
@@ -2231,8 +2440,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
         ReconcileRuntime(retryDelay: TimeSpan.Zero);
         UpdateTable();
 
-        // Periodically drops gateways that stopped renewing. KeepAlive = false: this timer alone does not keep an
-        // idle room activated.
+        // Periodically drops gateways and listening processes that stopped renewing. KeepAlive = false: this timer alone
+        // does not keep an idle room activated.
         this.RegisterGrainTimer(CheckLeases,
             new GrainTimerCreationOptions
             {
@@ -2243,6 +2452,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
 
     private Task OnRoomStopped(CancellationToken cancellationToken)
     {
+        // A room without storage does not come back as the same one.
+        EndListeners(_storage is null ? RoomEventsEnd.RoomClosed : RoomEventsEnd.Interrupted);
         _table.Remove(_summary);
         return Task.CompletedTask;
     }
@@ -2262,6 +2473,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
         // With the logs go an in-memory room's sealed blocks.
         _history = null;
         _commands = null;
+
         _runtime.Clear();
         _online = 0;
         _connectionOwner.Clear();
@@ -2470,13 +2682,21 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
 
     /// <summary>
     /// Treats a gateway that has not called for <see cref="RoomOptions.LeaseTimeout"/> as gone (crashed or cut off)
-    /// and detaches its connections, so their members go "reconnecting" instead of looking online forever.
+    /// and detaches its connections, so their members go "reconnecting" instead of looking online forever. Forgets the
+    /// processes that listen and have not called for as long.
     /// </summary>
     private async Task CheckLeases()
     {
         if (_ended?.DropExpired(Now) == true)
         {
             _ended = null;
+        }
+
+        if (_eventRegistrations is { } registrations)
+        {
+            // Nobody is told and nothing is saved, so this needs no operation.
+            registrations.DropExpired(RoomEventRegistrations.LeaseFor(_options.LeaseTimeout));
+            CountListeners(registrations);
         }
 
         if (_gateways.Count == 0)
@@ -2969,6 +3189,9 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
         // The state was reloaded mid-operation (RollbackMode.None failure); the operation must not commit.
         public bool Poisoned;
 
+        // The command was rejected or failed. The operation still commits, for the presence its sender's attach changed.
+        public bool CommandFailed;
+
         // The command that succeeded, for the commit to remember; null when there is none.
         public DedupEntry? Remembered;
 
@@ -2988,6 +3211,18 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
         public bool Close;
         public string? CloseMessage;
 
+        // Names the guarded call this scope is for (s_origin); null in the operation's own scope, which no app code runs
+        // in. An object of its own, so that work left running does not keep the scope and its payloads in memory.
+        public object? Origin;
+
+        // The events for server code, in the order in which they were sent; null while there is none.
+        public List<(string Topic, string Name, byte[]? Data)>? ServerEvents;
+
+        // How many events for server code the operation has with this scope, and the bytes of their payloads. A nested
+        // scope starts from what the scope around it has, so a failed one takes its share back by being dropped.
+        public int ServerEventCount;
+        public int ServerEventBytes;
+
         // The room's own code (the handler, or the room's AroundCommand) ran in this scope before the command failed
         // with something else, so a rejection is not one that changed nothing. Set only in a room with
         // RollbackMode.None, for a command that goes through the step around every command.
@@ -2999,6 +3234,13 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
             target.RoleChanges.AddRange(RoleChanges);
             target.Removals.AddRange(Removals);
             target.DeadlineChanges.AddRange(DeadlineChanges);
+            if (ServerEvents is not null)
+            {
+                (target.ServerEvents ??= []).AddRange(ServerEvents);
+                target.ServerEventCount = ServerEventCount;
+                target.ServerEventBytes = ServerEventBytes;
+            }
+
             if (Close)
             {
                 target.Close = true;

@@ -26,12 +26,13 @@ public sealed class RoomOptions
     public string? StorageProvider { get; set; }
 
     /// <summary>
-    /// A gateway that has not renewed for this long is treated as dead.
+    /// A gateway that has not renewed for this long is treated as dead, and so is a process that listens to the room with
+    /// <see cref="IRoomEvents"/>.
     /// </summary>
     public TimeSpan LeaseTimeout { get; set; } = TimeSpan.FromSeconds(25);
 
     /// <summary>
-    /// How often the room checks whether gateway leases have expired.
+    /// How often the room checks whether the leases of gateways and listening processes have expired.
     /// </summary>
     public TimeSpan LeaseCheckInterval { get; set; } = TimeSpan.FromSeconds(5);
 

@@ -3,7 +3,7 @@ using Orleans.Concurrency;
 namespace GrainWire.Internal;
 
 // What a room and the processes that listen to its events for server code send each other. The design is
-// docs/specs/2026-12-27-room-events-for-server-code-amendment-design.md. Rooms do not implement it yet.
+// docs/specs/2026-12-27-room-events-for-server-code-amendment-design.md.
 
 /// <summary>
 /// The side of a room that server code subscribes to. A grain interface of its own rather than more methods on
@@ -82,6 +82,13 @@ internal sealed class RoomEventSubscribeRequest
     /// late request about one subscription cannot touch a later one to the same topic.
     /// </summary>
     [Id(3)] public long Number { get; set; }
+
+    /// <summary>
+    /// The lowest number the process still has for this incarnation of the room. The room removes its registrations below
+    /// it: they were given up, and the requests to remove them were lost. An app whose subscriptions are all short makes no
+    /// renewal that could tell.
+    /// </summary>
+    [Id(4)] public long Lowest { get; set; }
 }
 
 /// <summary>The answer to a <see cref="RoomEventSubscribeRequest"/>.</summary>
@@ -174,8 +181,8 @@ internal sealed class RoomEventBatch
 
     /// <summary>
     /// Set when the room ends the subscriptions in <see cref="Ended"/>: <see cref="RoomEventsEnd.RoomClosed"/> when it
-    /// closes, <see cref="RoomEventsEnd.Interrupted"/> when it is deactivated. There are no <see cref="Items"/> then:
-    /// what the room sends in the operation that closes it is dropped.
+    /// closes or an in-memory room is deactivated, <see cref="RoomEventsEnd.Interrupted"/> when a stored one is. There are no
+    /// <see cref="Items"/> then: what the room sends in the operation that closes it is dropped.
     /// </summary>
     [Id(3)] public RoomEventsEnd? End { get; set; }
 

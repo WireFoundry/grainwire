@@ -33,6 +33,9 @@
     <!-- MessagePack-CSharp: a reference implementation for the tests only, which checks the codec of src/Shared. No
          package depends on it. -->
     <PackageVersion Include="MessagePack" Version="3.1.12" />
+    <!-- The published version that a cluster is upgraded from, for tests/GrainWire.PreviewSilo only. Exactly this one,
+         whatever version the projects have. -->
+    <PackageVersion Include="GrainWire.Server" Version="[0.1.0-preview.1]" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
     <PackageVersion Include="xunit" Version="2.9.3" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.1" />

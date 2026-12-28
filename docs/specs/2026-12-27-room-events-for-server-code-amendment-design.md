@@ -1,8 +1,7 @@
 # A room's events for server code: amendment to the GrainWire design
 
 Date: 2026-12-27
-Status: the contract is defined in the pull request for issue [#101](https://github.com/WireFoundry/grainwire/issues/101).
-Rooms do not send these events yet, and nobody can subscribe yet: section 9 has the order of the work.
+Status: done. Section 9 has the four parts and their issues.
 Amends: sections 7.6 (delivery guarantees), 7.8 (command pipeline), 7.9 (fan-out and leases), 7.11 (concurrency
 rules), 7.12 (server API) and 7.15 (security and limits) of [the GrainWire design](2026-11-15-grainwire-design.md).
 
@@ -65,8 +64,9 @@ change.
 
 | | |
 |---|---|
-| Only what was committed | An event leaves the room after its operation has committed, never before. A rejection, an exception, a payload that cannot be written or a failed save sends nothing, and neither does a retry that is answered from the record. |
-| Loss | Possible. The call to a listening process is one-way, as it is to a gateway, and a silo can stop between the save and the call. |
+| Only what was committed | An event leaves the room after its operation has committed, never before. A rejection, an exception, a payload that cannot be written or a failed save sends nothing, and neither does a retry that is answered from the record. Work that a handler or hook left running cannot send any more once that handler or hook has ended, also not with a later operation: `SendToServer` throws `InvalidOperationException`, since the event would go out with a commit that is not its own. |
+| Nothing from a command that failed | Neither from its handler nor from `OnPresenceChanged`, when that ran because the command attached its sender. The presence change itself is committed and members get it, and so is what the hook changed in the state. An app that sends its server code presence has to read the room now and then, as after any loss without a sign. |
+| Loss | Possible. The call to a listening process is one-way, as it is to a gateway, and a silo can stop between the save and the call. A storage provider can also save the record and then report a failure: the room sends nothing then, and a retry of the command is answered from the record. |
 | Duplicates | Possible. |
 | Order | Events of one operation stay in the order in which the room sent them. Events of two operations can change places. |
 | A known loss | Ends the subscription (section 6). It never goes on with a gap. |
@@ -91,15 +91,16 @@ after it has confirmed. That is a loss like any other, and ends the subscription
 
 The contract is internal (`Internal/RoomEventContracts.cs`), as nobody but GrainWire calls it.
 
-- **`IRoomEventGrain`**, a grain interface of its own that every room will implement: `SubscribeEvents`, `RenewEvents`
+- **`IRoomEventGrain`**, a grain interface of its own that every room implements: `SubscribeEvents`, `RenewEvents`
   and the one-way `UnsubscribeEvents`. They run in the room's turn like everything else, and never interleave.
 - **`IRoomEventObserver`**, one for each listening process, with one one-way method, `Deliver`. It is not
   `IGatewayObserver`: a gateway never gets such an event by mistake, and a listening process never gets what is
   meant for members.
 
-The bookkeeping of both sides is there too, without the calls, the clock and the limits, which are the third part:
-`RoomEventRegistrations` for the room and `RoomEventReaders` for the process. `RoomEventDeliveryTests` runs one against the
-other and lets requests, answers and batches arrive in every order this section names.
+The bookkeeping of both sides is apart from the calls: `RoomEventRegistrations` for the room and `RoomEventReaders` for the
+process. `RoomEventDeliveryTests` runs one against the other and lets requests, answers and batches arrive in every order
+this section names. `RoomEvents` is the service: it makes the process's calls and has its clock. Each incarnation of a room it
+listens to has a timer of its own, so a room that does not answer holds up no other.
 
 **A number for each subscription.** A process has an id, new at each start, and counts its subscriptions. The room keeps
 (process, number, topic). No number is used twice, and a process asks for each only once.
@@ -109,6 +110,10 @@ other and lets requests, answers and batches arrive in every order this section 
   late never reaches a subscription to the same topic that was made after it.
 - **An end names its numbers too.** A late `Interrupted` from an earlier activation ends the subscriptions that
   activation had, and none that was made since.
+- **A request to subscribe names the lowest number the process still has for that room.** The room removes the process's
+  registrations below it. Every request to subscribe renews the lease of the process, and an app whose subscriptions are all
+  shorter than 10 s makes no renewal: a registration whose removal was lost would stay for as long as the app goes on.
+  Numbers below the lowest never come back, so such a request can arrive however late.
 - **A late request to remove a subscription** cannot remove a later one to the same topic. A request to subscribe that
   arrives after the request to remove it leaves a registration nobody wants. The process passes over what comes for it, and
   the next renewal removes it.
@@ -119,8 +124,18 @@ other and lets requests, answers and batches arrive in every order this section 
   `LeaseCheckInterval` (default 5 s), as for gateways. So it has forgotten a process that died after at most 30 s.
 - The room tells the process how long the lease is. The process renews every 10 s, or after two fifths of the lease when
   that is sooner. It also renews while it only waits for a confirmation.
-- When the room has not answered for a whole lease, counted from the start of the last request it did answer, the
-  process ends its confirmed subscriptions to it as `Interrupted`, and trusts no confirmation it still waits for.
+- When the room has not answered for a subscription for a whole lease, the process ends it as `Interrupted`. This counts for
+  each one from the start of the last request whose answer said that the room has it: its own, or a renewal that listed it.
+  A confirmation of another subscription does not count: the room can have started again before, and lost this one.
+- A confirmation that was under way for a whole lease itself is not trusted either: the room may have forgotten the
+  subscription again. The process subscribes with another number.
+- A new subscription does not put off the renewal. Its answer says nothing about those made before, and an app that keeps
+  subscribing would never find out that the room had lost them.
+- `LeaseTimeout` comes from the app. For listening processes the room takes one under 250 ms as 250 ms and one over a day as a
+  day, so that they neither renew without a pause nor set a timer to what a timer cannot have. It keeps to that lease itself
+  and tells it to the process, so both count with the same one.
+- A room stays active as long as somebody listens, since the renewals are calls like any other. An in-memory room still ends
+  with its last member.
 
 **A renewal** has three things, taken in one step: the numbers the room has confirmed, those that are **pending** (given
 out, and neither confirmed nor given up), and the highest number given out so far.
@@ -160,28 +175,40 @@ set.
 |---|---|---|
 | `Disposed` | The app disposed it, or its host stops. | Dropped |
 | `Overflow` | An event did not fit any more, into this subscription or into what all of the process may hold. | Dropped: they are older than what the app reads next, and holding them would keep the memory |
-| `Interrupted` | The room was deactivated or started again, the lease ran out, or the room could not be reached for a whole lease. | Read first |
-| `RoomClosed` | The room closed, or an in-memory room was lost with its silo. Subscribing to that incarnation again is refused. | Read first |
+| `Interrupted` | A room with a storage provider was deactivated or started again, the lease ran out, or the room could not be reached for a whole lease. | Read first |
+| `RoomClosed` | The room closed, or an in-memory room was deactivated or lost with its silo. Subscribing to that incarnation again is refused. | Read first |
 
 - **An event that arrives for a subscription that has ended is dropped.** Nobody gets an error for it: the room has
   long committed, and does not wait.
 - **Why the end and not a mark for a gap.** With a mark there would be two ways to recover, one of them easy to
   overlook. A subscription that ended cannot be overlooked, and starting again is the path every app needs anyway.
 - **Disposing does not wait for the room.** The request to remove the registration is one-way. When it is lost, the next
-  renewal or the end of the lease does the same.
+  renewal, the next request to subscribe or the end of the lease does the same.
 - **Canceling `SubscribeAsync`** leaves no subscription behind. A registration the room has made by then is removed in
   the same way.
 - **Canceling a read** ends only the read. The events stay.
 - **A room that closes** tells each process so. Events sent in the operation that closes the room are dropped, and not
   refused: refusing would make the closing fail, and what they point to can no longer be read. A process that misses the
-  notice learns it with its next renewal.
-- **A room that is deactivated** tells its processes, if it still can. Otherwise they learn it with the next renewal.
+  notice learns it with its next renewal. The same holds for the operation with which an in-memory room ends because its
+  last member has gone.
+- **A room that is deactivated** tells its processes, if it still can. Otherwise they learn it with the next renewal. When a
+  silo stops, that is the rule for processes that are only Orleans clients: the silo sends its clients away before it
+  deactivates its rooms. Processes that are silos are told.
+- **A silo that stops ends rooms on other silos too.** With Orleans' default grain directory, the grains whose entry was on that
+  silo are deactivated wherever they are. For an in-memory room that is its end, for its members as for its listeners.
+- **A room that turns out to be gone.** A storage provider can delete the record of a closing room and then report a failure.
+  The room reads its record again, finds none, and tells its processes `RoomClosed`. When the delete did fail, the room goes
+  on, and so do the subscriptions.
+- **A host that stops** ends its subscriptions as `Disposed` while it can still reach the rooms, in the last stage of the
+  Orleans lifecycle, which is the first to stop. It asks each room once, with a renewal that lists nothing, and waits for the
+  answers for at most 2 seconds. A one-way request for each subscription would be lost with the connections that close right
+  after. `SubscribeAsync` throws `ObjectDisposedException` from then on.
 
 ## 7. Limits
 
 | Limit | Value | What happens at the limit |
 |---|---|---|
-| Events for the server in one operation, hooks and nested operations included | 64 | `SendToServer` throws `InvalidOperationException`. If the handler lets it through, the operation fails and sends nothing |
+| Events for the server in one operation, hooks and nested operations included | 64 | `SendToServer` throws `InvalidOperationException`, and that event is not sent. If the handler lets it through, the command fails and sends nothing. A hook that lets it through fails as a hook does: what it sent is dropped, does not count any more, and the operation it ran in commits. The exception is a stored room with `RollbackMode.None`: a failed hook of any kind makes it read its record again, so the whole operation is `not-committed` and sends nothing |
 | Their payloads together | 256 KiB | The same |
 | Processes that listen to one room | 64 | `too-many-subscriptions` |
 | Subscriptions to one room | 4,096 | `too-many-subscriptions` |
@@ -190,17 +217,21 @@ set.
 | Their payloads together | 256 KiB | `Overflow` |
 | Payloads that wait in all subscriptions of a process | 64 MiB | `Overflow` of the subscription the event was for |
 
+A subscription that ended as `Interrupted` or `RoomClosed` counts until its events are read, or dropped by disposing it. So an
+app has to dispose the ones that have ended, too.
+
 One operation always fits into a subscription that has nothing waiting. The limits are constants. They become options
 when an app needs others.
 
 **A slow reader never holds up a room.** The room makes a one-way call. The process puts the event into the
 subscriptions' queues and returns, and never waits for a reader.
 
-**What can be measured** in the third part, with the instruments' names in `docs/metrics.md`: the subscriptions and
-listening processes a silo's rooms have, the subscriptions a process has, how they ended, by reason, and the events that were
-dropped.
+**What can be measured**, with the instruments in [`docs/metrics.md`](../metrics.md#events-for-server-code): the subscriptions
+and listening processes a silo's rooms have, the subscriptions a process has, how they ended, by reason, and the events that
+an overflow threw away.
 
-A room that does not use this pays for a few references that stay null. A room that sends to the server while nobody
+A room that does not use this pays for a few references that stay null, and for the marker that tells a handler's or
+hook's own work from work left running: about 100 bytes for each call of a handler or hook. A room that sends to the server while nobody
 listens writes the payload all the same, so that a payload that cannot be written fails the first time and not only once
 somebody listens.
 
@@ -214,18 +245,23 @@ somebody listens.
 - **During an upgrade**, a room can still be active on a silo that does not know these events. Such a silo cannot
   confirm a subscription, so `SubscribeAsync` fails with an exception from Orleans, at the latest its timeout.
   Upgrade the silos before the first host that subscribes.
+- **An older silo on the way is enough.** Orleans reads a message wherever it passes, so a client's request that goes through
+  an older silo fails, also when the room is on a new one. An event that would go through an older silo to a client is lost,
+  and the subscription goes on, since its renewals may take another way. Nothing in this version can prevent that: the older
+  silo does not know the interfaces. So the order of the upgrade is part of the contract.
 - **Nothing is stored**, so the saved record of a room is the same.
 
 ## 9. The order of the work
 
-1. **The contract** (issue #101): this design, the public types with the reader's side of a subscription, the
-   internal contract, and the bookkeeping of both sides. `SendToServer` checks its arguments and then throws `NotSupportedException`, and no host registers
-   `IRoomEvents`, so nothing is lost without a word.
-2. **Sending.** The outbox takes these events with the limits of section 7, and they leave after the commit.
-3. **Subscribing.** The room's grain methods, leases and limits, the process's observer and renewals, and `IRoomEvents` in `AddGrainWire`
-   and `AddGrainWireClient`.
-4. **The proof.** Tests on a cluster of several silos, one with a silo of 0.1.0-preview.1 among them,
-   `rooms.md`, `guarantees.md`, `hosting.md` and `security.md`.
+1. **The contract** (issue [#101](https://github.com/WireFoundry/grainwire/issues/101)): this design, the public types with the reader's side of a subscription, the
+   internal contract, and the bookkeeping of both sides. `SendToServer` only checked its arguments and then threw
+   `NotSupportedException`. No host registers `IRoomEvents` before the third part.
+2. **Sending** (issue [#106](https://github.com/WireFoundry/grainwire/issues/106)). The outbox takes these events with the limits of section 7, and they leave after the commit.
+3. **Subscribing** (issue [#111](https://github.com/WireFoundry/grainwire/issues/111)). The room's grain methods, leases and limits, its notice when it closes or is deactivated, the
+   process's observer and renewals, and `IRoomEvents` in `AddGrainWire` and `AddGrainWireClient`.
+4. **The proof** (issue [#114](https://github.com/WireFoundry/grainwire/issues/114)). Tests on clusters of several silos
+   (`RoomEventClusterTests`), and with a silo of 0.1.0-preview.1 among them (`RoomEventUpgradeTests`), `rooms.md`,
+   `guarantees.md`, `hosting.md` and `security.md`.
 
 The packages should not be released between the first part and the third.
 

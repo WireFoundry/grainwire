@@ -68,6 +68,9 @@ public sealed class TestNode : IAsyncDisposable
     /// <summary>The silo-to-silo port, or 0 for a standalone gateway. Room grains report it in <c>RuntimeIdentity</c>.</summary>
     public int SiloPort { get; }
 
+    /// <summary>The address of this node's silo in the cluster.</summary>
+    public SiloAddress SiloAddress => App.Services.GetRequiredService<ILocalSiloDetails>().SiloAddress;
+
     /// <summary>True when <paramref name="runtimeIdentity"/> (from the "where" command) names this node's silo.</summary>
     public bool Hosts(string? runtimeIdentity) => SiloPort != 0 && runtimeIdentity is not null && runtimeIdentity.Contains($":{SiloPort}:", StringComparison.Ordinal);
 
@@ -88,7 +91,12 @@ public sealed class TestNode : IAsyncDisposable
         Start(cluster, silo: true, primary, withGateway: true, gateway, services, app, endpoint);
 
     /// <summary>A silo with no MQTT endpoint.</summary>
-    public static Task<TestNode> StartSiloOnly(TestClusterInfo cluster, bool primary) => Start(cluster, silo: true, primary, withGateway: false, null);
+    /// <param name="cluster">The cluster the silo joins.</param>
+    /// <param name="primary">Whether the silo is the cluster's first.</param>
+    /// <param name="rooms">The settings of room types beside the test rooms.</param>
+    /// <param name="services">Adds services to the host.</param>
+    public static Task<TestNode> StartSiloOnly(TestClusterInfo cluster, bool primary, Action<GrainWireSiloBuilder>? rooms = null, Action<IServiceCollection>? services = null) =>
+        Start(cluster, silo: true, primary, withGateway: false, null, services, rooms: rooms);
 
     /// <summary>Mode B: a standalone gateway that is only an Orleans client.</summary>
     /// <param name="cluster">The cluster the node is a client of.</param>
@@ -98,7 +106,7 @@ public sealed class TestNode : IAsyncDisposable
     public static Task<TestNode> StartGatewayOnly(TestClusterInfo cluster, Action<GrainWireGatewayOptions>? gateway = null, Action<IServiceCollection>? services = null, Action<WebApplication>? app = null) =>
         Start(cluster, silo: false, primary: false, withGateway: true, gateway, services, app);
 
-    private static async Task<TestNode> Start(TestClusterInfo cluster, bool silo, bool primary, bool withGateway, Action<GrainWireGatewayOptions>? gateway, Action<IServiceCollection>? services = null, Action<WebApplication>? configureApp = null, Action<IEndpointConventionBuilder>? endpoint = null)
+    private static async Task<TestNode> Start(TestClusterInfo cluster, bool silo, bool primary, bool withGateway, Action<GrainWireGatewayOptions>? gateway, Action<IServiceCollection>? services = null, Action<WebApplication>? configureApp = null, Action<IEndpointConventionBuilder>? endpoint = null, Action<GrainWireSiloBuilder>? rooms = null)
     {
         int httpPort = Ports.Next();
         int siloPort = 0;
@@ -125,7 +133,7 @@ public sealed class TestNode : IAsyncDisposable
                     o.TableRefreshTimeout = TimeSpan.FromSeconds(1);
                     o.IAmAliveTablePublishTimeout = TimeSpan.FromSeconds(1);
                 });
-                TestSilo.Configure(orleans);
+                TestSilo.Configure(orleans, rooms);
             });
         }
         else
@@ -165,6 +173,23 @@ public sealed class TestNode : IAsyncDisposable
     {
         using CancellationTokenSource cts = new(TimeSpan.FromSeconds(20));
         await App.StopAsync(cts.Token);
+    }
+
+    /// <summary>
+    /// Stops the node at once, with no time for a good-bye: the nearest to a crash that a node in the tests' own process
+    /// can come. A one-way call its rooms make on the way may still get out.
+    /// </summary>
+    public async Task KillAsync()
+    {
+        try
+        {
+            // Orleans takes a token that is canceled already for the order to stop at once.
+            await App.StopAsync(new CancellationToken(canceled: true));
+        }
+        catch (OperationCanceledException)
+        {
+            // It says so when it has stopped, too.
+        }
     }
 
     public async ValueTask DisposeAsync()

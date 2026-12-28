@@ -7,7 +7,7 @@ for the counts the [dashboard](dashboard.md#the-overview) shows.
 
 A listener that throws does no harm to a room, the gateway or the client: its exception is dropped, without a log
 line. When it throws while .NET tells it of a new instrument, that instrument stays without measurements for as long
-as the host runs, for every listener; only the two observable counters are still reported.
+as the host runs, for every listener; only the observable counters are still reported.
 
 This page describes GrainWire's three meters: the one of the rooms, `GrainWire`, the one of the gateway,
 `GrainWire.Server`, and the one of the .NET client, `GrainWire.Client`. A gateway's host has a fourth,
@@ -65,7 +65,7 @@ id and a client id are never a tag: there would be no end to them.
 | `grainwire.room.snapshot.size` | Histogram, `By` | | The serialized view of one snapshot |
 | `grainwire.room.problems` | Counter, `{problem}` | `grainwire.problem.kind` | Problems, as below |
 
-The two observable counters are per silo. A room type that has had rooms goes on being reported as 0 when
+These two observable counters are per silo. A room type that has had rooms goes on being reported as 0 when
 it has none. A room that is being created is not counted until its creation has committed. A creation that the storage
 saved and then reported as failed is answered as not committed, so `room.created` and `room.joins` do not count
 that room; once its creator has joined again it is in `room.active` and `room.members.online`.
@@ -108,6 +108,34 @@ one: refusing an illegal move is the room doing its job.
 | `reload` | The saved state could not be read back after a failure |
 
 Most of them are logged as errors as well. `execute` is not, since the caller gets the exception.
+
+### Events for server code
+
+These instruments are about the [events that rooms send to server code](api-reference.md#events-for-the-server). They are in
+the meter `GrainWire` too, with the same tag `grainwire.room.type`. A topic, a room's id and a process are never a tag.
+
+A silo reports who listens to its rooms:
+
+| Instrument | Kind, unit | What it counts |
+|---|---|---|
+| `grainwire.room.listeners` | Observable up-down counter, `{process}` | Processes that listen to the rooms active on this silo. One that listens to two rooms counts twice. |
+| `grainwire.room.subscriptions` | Observable up-down counter, `{subscription}` | The subscriptions those processes have |
+
+Every process that has called `AddGrainWire()` or `AddGrainWireClient()` reports its own subscriptions, so a host that is only
+an Orleans client has the meter `GrainWire` for these alone:
+
+| Instrument | Kind, unit | More tags | What it counts |
+|---|---|---|---|
+| `grainwire.events.subscriptions` | Observable up-down counter, `{subscription}` | | Subscriptions of this process that rooms have confirmed and that have not ended |
+| `grainwire.events.ended` | Counter, `{subscription}` | `grainwire.events.end`: `disposed`, `overflow`, `interrupted`, `room_closed` | Subscriptions that ended, by reason |
+| `grainwire.events.dropped` | Counter, `{event}` | | Events an overflow threw away: the one that did not fit and those that waited. Events that nobody read when a subscription was disposed are not in it, and neither are events lost on their way. |
+
+A room type that has had a subscription goes on being reported as 0 when it has none. A process that died is counted by the
+rooms until its lease runs out, so for up to 30 seconds `room.subscriptions` over all silos can be higher than
+`events.subscriptions` over all processes. If it stays higher, processes do not reach the rooms.
+
+Many `overflow` hint at readers that are too slow for what the rooms send. Many `interrupted` hint at rooms that move or start
+again, or at a cluster whose processes lose each other.
 
 ## What the gateway reports
 

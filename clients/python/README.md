@@ -37,7 +37,26 @@ The package is not on PyPI yet. Until it is, install it from the repository:
 pip install "grainwire @ git+https://github.com/WireFoundry/grainwire.git#subdirectory=clients/python"
 ```
 
-It needs Python 3.11 or later. Its one dependency is [websockets](https://pypi.org/project/websockets/), which has none.
+That is the newest commit. An app should name the commit it was tested with, `grainwire.git@<commit>#subdirectory=...`,
+since the version stays `0.1.0a1` until the first release.
+
+There is also a wheel. Each run of [the client's workflow](https://github.com/WireFoundry/grainwire/actions/workflows/python.yml)
+on `main` that passes keeps one for 90 days, as the artifact `python-package`. Beside it is a build record,
+`grainwire-<version>.build.json`: the commit, the wheel's SHA-256, the version of the wire protocol, the supported versions
+of Python, the revision of the gateway, and what the tests passed with. They run with that wheel installed, against the
+gateway of the same commit. To make both yourself, in a clone without uncommitted changes (the wheel of a commit is the
+same file, byte for byte, wherever it is built this way):
+
+```bash
+cd clients/python
+python package_wheel.py build
+python package_wheel.py test --python 3.11 --resolution lowest-direct  # and once for each later version: --python 3.12
+python package_wheel.py record
+```
+
+The client needs Python 3.11 or later, and is tested on 3.11 to 3.15. Its one dependency is
+[websockets](https://pypi.org/project/websockets/) 15, 16 or 17, which has none. CI runs the tests with the oldest and the
+newest of these.
 The package has type annotations, checked with mypy in its strict mode and with pyright.
 
 ## What it does for you
@@ -49,7 +68,8 @@ The package has type annotations, checked with mypy in its strict mode and with 
 - **Kept events.** When the room keeps events (`keep: true` on the server), the ones you missed are replayed to your
   `on(...)` handlers before the snapshot, in order, each once. Older ones can be read page by page.
 - **Safe retries.** A request without a reply is re-sent with the same command id, so it never runs twice. If no reply
-  arrives in time you get `OutcomeUnknownError`, never a false "rejected".
+  arrives in time you get `OutcomeUnknownError`, never a false "rejected". The same when one copy was refused and another
+  may have run, or may run yet: you get the refusal itself only once every copy was refused.
 - **Reconnecting.** With back-off; rooms are re-joined and requests in flight are re-sent.
 - **Limits.** What waits for a slow handler or a slow network has a limit, so memory does not grow without end. See
   [Handlers](#handlers) and `NotSentError`.
@@ -140,7 +160,7 @@ All of them extend `GrainWireError`.
 |---|---|
 | `RejectedError` (`code`, `reason`) | The room refused the command. Nothing changed. |
 | `RoomError` (`code`, `reason`) | It could not be processed (`handler-error`, `not-committed`, `room-not-found` ...). Nothing changed. |
-| `OutcomeUnknownError` (`command_id`) | No reply in time, or before the client was closed. The command may or may not have been applied. |
+| `OutcomeUnknownError` (`command_id`) | No reply in time, or before the client was closed; or it was sent more than once, one copy was refused, and no reply said what became of another (`__cause__` is that refusal). The command may or may not have been applied. |
 | `NotConnectedError` | Not sent: there is no connection right now, or, for `send()`, the room has not been joined again yet. |
 | `NotSentError` | Not sent, and trying again would not help at once: the server takes no message at `command_qos`, 1,000 requests are waiting for a reply already, or 1,000 messages for a slow network. Nothing changed. |
 | `RoomClosedError` (`reason`) | The room is closed for this client. |
@@ -189,6 +209,12 @@ client that finds that the computer has slept does so by itself.
 | Client | Wire protocol | Not in this client yet |
 |---|---|---|
 | 0.1 | [version 1](https://github.com/WireFoundry/grainwire/blob/main/docs/protocol.md) | MessagePack; types written from a [room contract](https://github.com/WireFoundry/grainwire/blob/main/docs/contracts.md) |
+
+All that version 1 has for kept events is here: the catch-up after an absence, its gap, and pages that go backwards, for
+rooms and for the user channel. Left for later, since the protocol has no request for them: pages that go forwards, a
+search, and reading the history of a room the player is not in. A program that must go on after a restart from the last
+event it handled keeps that event's `history_position` itself, and pages back to it with `history()`: a new client's first
+snapshot replays nothing in a room.
 
 It runs on Linux, macOS and Windows, on every event loop of asyncio. The client passes the same
 [numbered checks](https://github.com/WireFoundry/grainwire/blob/main/docs/client-conformance.md) as the other GrainWire
