@@ -177,6 +177,16 @@ every silo before the first process that subscribes.** Until then:
 - A call that a process makes right after it has tried to subscribe can wait until its next call: Orleans leaves what follows a
   message it cannot read until more arrives on that connection.
 
+### Exceptions of a room's own grain methods
+
+From 0.1.0-preview.3 on, the caller of a [grain method of your own](rooms.md#calling-the-room-from-elsewhere) gets the exception
+the room threw, also in another process. While silos of an older version are in the cluster:
+
+- A caller on an older silo gets a rejection or an unknown command of a room on a new one as Orleans'
+  `UnavailableExceptionFallbackException`, with the message. An older room with `RollbackMode.None` would otherwise trust that
+  the rejection of another room has changed nothing in its own state. The other exceptions arrive as what they are.
+- A room on an older silo still sends `CodecNotFoundException`, and so does an older silo that passes the exception on.
+
 ## Saving rooms
 
 Give a room type a storage provider to make it persistent. Any Orleans grain storage provider

@@ -187,10 +187,27 @@ public class RoomExceptionTests(ClusterFixture fixture)
                 $"System.Exception: {name}: The circuit is open.", "System.TimeoutException: Too slow."],
             Chain(read));
 
-        read = serializer.Deserialize<Exception>(serializer.SerializeToArray<Exception>(new RulesServiceException("Not reached.", new AggregateException("Two.", library))));
+        Assert.Same(library, thrown.InnerException!.InnerException);   // what was thrown is as it was
+    }
 
-        Assert.Equal($"System.Exception: System.AggregateException: Two. (The circuit is open.)", Chain(read)[1]);
-        Assert.Same(library, thrown.InnerException!.InnerException);
+    [Fact]
+    public void Every_cause_of_an_aggregate_exception_is_kept_when_Orleans_cannot_write_one_of_them()
+    {
+        Serializer serializer = fixture.Cluster.Client.ServiceProvider.GetRequiredService<Serializer>();
+        AggregateException nested = new("Inside.", new IOException("third"), new LibraryException("fourth", new TimeoutException("deep")));
+        AggregateException causes = new("Both.", new TimeoutException("first"), new LibraryException("second", new IOException("below")), nested);
+        string name = typeof(LibraryException).FullName!;   // not null for a type that is not generic
+
+        Exception? read = serializer.Deserialize<Exception>(serializer.SerializeToArray<Exception>(new RulesServiceException("Not reached.", causes)));
+
+        AggregateException all = Assert.IsType<AggregateException>(Assert.IsType<RulesServiceException>(read).InnerException);
+        Assert.Equal($"Both. (first) ({name}: second) (Inside. (third) ({name}: fourth))", all.Message);
+        Assert.Equal(3, all.InnerExceptions.Count);
+        Assert.Equal(["System.TimeoutException: first"], Chain(all.InnerExceptions[0]));
+        Assert.Equal([$"System.Exception: {name}: second", "System.IO.IOException: below"], Chain(all.InnerExceptions[1]));
+        AggregateException inside = Assert.IsType<AggregateException>(all.InnerExceptions[2]);
+        Assert.Equal(["System.IO.IOException: third"], Chain(inside.InnerExceptions[0]));
+        Assert.Equal([$"System.Exception: {name}: fourth", "System.TimeoutException: deep"], Chain(inside.InnerExceptions[1]));
     }
 
     private static List<string> Chain(Exception? exception)

@@ -58,9 +58,9 @@ public sealed class RoomEventUpgradeTests : IAsyncLifetime
 
     private bool IsOnNewSilo(RoomAddress room) => New.App.Services.GetRequiredService<RoomTable>().TryGet(room.ToGrainId(), out _);
 
-    private async Task<(RoomAddress Room, string Incarnation)> CreatedOn(SiloAddress silo, FakeGateway gateway)
+    private async Task<(RoomAddress Room, string Incarnation)> CreatedOn(SiloAddress silo, FakeGateway gateway, string type = UpgradeRoom.Type)
     {
-        RoomAddress room = Rooms.New(UpgradeRoom.Type);
+        RoomAddress room = Rooms.New(type);
         RoomReply join = await Rooms.PlacedOn(silo, () => gateway.Join(room, "alice", "a1"));
         Assert.Equal(ReplyStatus.Ok, join.Status);
         Assert.Equal(silo.Equals(New.SiloAddress), IsOnNewSilo(room));
@@ -206,24 +206,46 @@ public sealed class RoomEventUpgradeTests : IAsyncLifetime
         }
     }
 
-    [Fact]
-    public async Task A_rejection_of_a_rooms_own_grain_method_reaches_a_caller_on_an_older_silo()
+    [Theory]
+    [InlineData("reject", "UnavailableExceptionFallbackException: The room is full.")]
+    [InlineData("unknown-command", "UnavailableExceptionFallbackException: This room has no command 'fly'.")]
+    [InlineData("not-committed", "RoomNotCommittedException: The change could not be saved and was rolled back.")]
+    public async Task What_a_rooms_own_grain_method_throws_reaches_a_caller_on_an_older_silo_with_its_message(string how, string expected)
     {
         (RoomAddress room, _) = await CreatedOn(New.SiloAddress, new FakeGateway(Client.Grains));
 
-        Assert.Equal("RoomRejectedException: The room is full.", await Old.Refuse(room));
+        Assert.Equal(expected, await Old.Fail(room, how));
+    }
+
+    [Theory]
+    [InlineData("reject")]
+    [InlineData("unknown-command")]
+    public async Task A_room_without_rollback_on_an_older_silo_does_not_save_what_a_rejection_of_a_room_on_a_new_one_ended(string how)
+    {
+        FakeGateway gateway = new(Client.Grains);
+        (RoomAddress called, _) = await CreatedOn(New.SiloAddress, gateway);
+        (RoomAddress calling, _) = await CreatedOn(Old.SiloAddress, gateway, UpgradeRoomWithoutRollback.Type);
+        Assert.Equal(1, await Add(Client, calling, 1));
+
+        RoomReply failed = await gateway.Command(calling, "alice", "a1", "add-and-call", new UpgradeCall(10, called.Id, how));
+
+        // The next command saves the state, with whatever the failed one left in it.
+        Assert.Equal(101, await Add(Client, calling, 100));
+        Assert.Equal("handler-error", failed.Code);
     }
 
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task A_rejection_that_an_older_silo_sends_or_passes_on_is_lost_until_the_upgrade_is_over(bool roomIsOnOlderSilo)
+    public async Task What_a_room_throws_is_lost_until_the_upgrade_is_over_when_an_older_silo_sends_it_or_passes_it_on(bool roomIsOnOlderSilo)
     {
         (RoomAddress room, _) = await CreatedOn(roomIsOnOlderSilo ? Old.SiloAddress : New.SiloAddress, new FakeGateway(Client.Grains));
         _cluster.GatewayPorts.Clear();
         _cluster.GatewayPorts.Add(Old.GatewayPort);
         await using TestNode client = await TestNode.StartGatewayOnly(_cluster);
 
-        await Assert.ThrowsAsync<CodecNotFoundException>(() => client.Grains.GetGrain<IUpgradeRoom>(room.ToGrainId()).Refuse().WaitAsync(s_limit));
+        IUpgradeRoom grain = client.Grains.GetGrain<IUpgradeRoom>(room.ToGrainId());
+        await Assert.ThrowsAsync<CodecNotFoundException>(() => grain.Fail("not-committed").WaitAsync(s_limit));
+        await Assert.ThrowsAsync<CodecNotFoundException>(() => grain.Fail("reject").WaitAsync(s_limit));
     }
 }

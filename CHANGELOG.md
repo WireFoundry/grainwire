@@ -6,10 +6,9 @@
   - Fixed: an exception of a room's own grain method (`ExecuteAsync`) reaches a caller in another process as what it is:
     `RoomNotCommittedException`, `RoomRejectedException`, `RoomUnknownCommandException`, and `RulesServiceException` of
     `GrainWire.Rules`. The caller got Orleans' `CodecNotFoundException` instead, and could not tell that a change was not
-    saved, or why it was refused. The silo with the room needs this version, and so does each silo that the answer passes
-    through; a caller on an older silo then gets the right type too, but not the `Code` or the `Command`. See
-    [Rooms](docs/rooms.md#calling-the-room-from-elsewhere).
-    An inner exception of a type that Orleans cannot write arrives as a plain `Exception` that names the type.
+    saved, or why it was refused. An inner exception of a type that Orleans cannot write arrives as a plain `Exception` that
+    names the type. See [Rooms](docs/rooms.md#calling-the-room-from-elsewhere), and
+    [Hosting](docs/hosting.md#exceptions-of-a-rooms-own-grain-methods) for a cluster with older silos in it.
   - Fixed: with `RollbackMode.None`, a rejection that the room's own code did not make, such as one of another room whose grain
     method a handler called, is no longer trusted to have left the state as it was. A room with storage goes back to its last
     save, as after any other exception, and an in-memory room logs a warning. Code that makes a rejection after a

@@ -4,6 +4,8 @@ namespace GrainWire;
 /// Thrown by <see cref="RoomGrain{TState}.UnknownCommand"/>: the room has no command of this name. The sender gets the
 /// same <c>unknown-command</c> error as for a command with no handler, and nothing the command did is kept or sent.
 /// </summary>
+// The alias keeps the type from older silos: see RoomExceptionCodec.
+[Alias("grainwire-unknown-command")]
 public sealed class RoomUnknownCommandException : Exception
 {
     // In Data, which crosses a grain call: see RoomExceptionCodec.

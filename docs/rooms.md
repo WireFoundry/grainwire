@@ -507,7 +507,7 @@ When the caller is a room's command handler, catch what it expects. A rejection 
 its client is told the other room's reason. That rejection says nothing about the state of the calling room, so
 `RollbackMode.None` does not trust it: a room with storage goes back to its last save, and an in-memory room, which cannot,
 logs a warning. The same holds for a rejection that a helper makes after a `ConfigureAwait(false)`, where it no longer runs as
-the room's code.
+the room's code. Make a new rejection each time: one that is kept and thrown again belongs to the room that first made it.
 
 Do not mark a room grain `[Reentrant]`, and do not add `[AlwaysInterleave]` or `[ReadOnly]`
 methods to it. GrainWire refuses to start a silo that has one, because two operations could then

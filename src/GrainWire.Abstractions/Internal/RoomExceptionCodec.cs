@@ -20,6 +20,9 @@ namespace GrainWire.Internal;
 /// (<c>[GenerateSerializer]</c>), which a silo of 0.1.0-preview.2 or earlier cannot: that fails there, and can hold up the
 /// messages behind it. The form has an exception's type, message, stack trace, inner exception and
 /// <see cref="Exception.Data"/>, and nothing else, so an exception that says more keeps it in its data.
+/// A rejection and an unknown command go by an alias that only later versions know. With <see cref="RollbackMode.None"/> a
+/// room of 0.1.0-preview.2 or earlier trusts any exception of these two types to have changed nothing, so it must not get
+/// them from another room: Orleans gives it an <c>UnavailableExceptionFallbackException</c> with the message instead.
 /// </remarks>
 /// <param name="exceptions">Orleans' codec, which writes and reads them.</param>
 /// <param name="codecs">Knows which inner exceptions Orleans can write.</param>
@@ -43,24 +46,42 @@ internal sealed class RoomExceptionCodec(ExceptionCodec exceptions, IFieldCodecP
     public object ReadValue<TInput>(ref Reader<TInput> reader, Field field) => ((IFieldCodec)exceptions).ReadValue(ref reader, field);
 
     /// <summary>
-    /// The exception, or one that says the same when an inner exception is of a type Orleans cannot write, such as one of a
-    /// library: the whole answer would fail for it. A plain <see cref="Exception"/> that names the type stands in for that one.
+    /// The exception, or one that says the same when an exception inside it is of a type Orleans cannot write, such as one of
+    /// a library: the whole answer would fail for it. A plain <see cref="Exception"/> that names the type stands in for that
+    /// one, and every other cause is kept.
     /// </summary>
     private Exception Writable(Exception exception)
     {
-        bool known = codecs.TryGetCodec(exception.GetType()) is not null
-            && (exception is not AggregateException aggregate || aggregate.InnerExceptions.All(inner => ReferenceEquals(Writable(inner), inner)));
-        Exception? innerException = exception.InnerException is { } inside ? Writable(inside) : null;
-        if (known && ReferenceEquals(innerException, exception.InnerException))
+        IFieldCodec? codec = codecs.TryGetCodec(exception.GetType());
+        if (exception is AggregateException aggregate)
+        {
+            Exception[] causes = [.. aggregate.InnerExceptions.Select(Writable)];
+            if (codec is not null && causes.SequenceEqual(aggregate.InnerExceptions, ReferenceEqualityComparer.Instance))
+            {
+                return exception;
+            }
+
+            // Its Message adds those of the causes to its own, which the copy does again.
+            return Copy(new AggregateException(causes), exception, exception.GetType() == typeof(AggregateException),
+                exceptions.GetObjectData(exception).GetString("Message"), causes.FirstOrDefault());
+        }
+
+        Exception? cause = exception.InnerException is { } inner ? Writable(inner) : null;
+        if (codec is not null && ReferenceEquals(cause, exception.InnerException))
         {
             return exception;
         }
 
-        // An aggregate is written with all of its inner exceptions, so it is replaced and keeps the first.
-        bool sameType = known && exception is not AggregateException;
+        // A type with a codec of its own can have more to it than a copy would get.
+        bool sameType = codec is ExceptionCodec or RoomExceptionCodec;
         Exception copy = sameType ? (Exception)RuntimeHelpers.GetUninitializedObject(exception.GetType()) : new Exception();
-        exceptions.SetBaseProperties(copy, sameType ? exception.Message : $"{exception.GetType().FullName}: {exception.Message}",
-            exception.StackTrace, innerException, exception.HResult, sameType ? exceptions.GetDataProperty(exception) : null);
+        return Copy(copy, exception, sameType, exception.Message, cause);
+    }
+
+    private Exception Copy(Exception copy, Exception original, bool sameType, string? message, Exception? cause)
+    {
+        exceptions.SetBaseProperties(copy, sameType ? message : $"{original.GetType().FullName}: {message}",
+            original.StackTrace, cause, original.HResult, sameType ? exceptions.GetDataProperty(original) : null);
         return copy;
     }
 }

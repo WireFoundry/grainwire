@@ -71,9 +71,9 @@ public sealed class PreviewSilo : IAsyncDisposable
     /// <returns>The status of the result.</returns>
     public Task<string> Add(RoomAddress room, int by) => Post($"add/{room.Id}/{by}");
 
-    /// <summary>Calls the room's own grain method that rejects, from this version.</summary>
+    /// <summary>Calls the room's own grain method that throws, from this version.</summary>
     /// <returns>The type and the message of the exception that the caller got.</returns>
-    public Task<string> Refuse(RoomAddress room) => Post($"refuse/{room.Id}");
+    public Task<string> Fail(RoomAddress room, string how) => Post($"fail/{room.Id}/{how}");
 
     /// <summary>Stops the silo as a deployment does.</summary>
     public async Task StopAsync()

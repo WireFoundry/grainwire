@@ -4,6 +4,8 @@
 /// Thrown by <c>Reject</c> to end a command without changing anything. With <see cref="RollbackMode.None"/> the room
 /// trusts it to have changed nothing, except the one <see cref="RoomPayload.As{T}"/> throws for a payload it cannot read.
 /// </summary>
+// The alias keeps the type from older silos: see RoomExceptionCodec.
+[Alias("grainwire-rejection")]
 public sealed class RoomRejectedException : Exception
 {
     // In Data, which crosses a grain call: see RoomExceptionCodec.

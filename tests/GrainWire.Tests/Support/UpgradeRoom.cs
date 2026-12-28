@@ -15,17 +15,20 @@ public sealed class UpgradeState
 [Alias("upgrade-room")]
 public interface IUpgradeRoom : IGrainWithStringKey
 {
-    /// <summary>Rejects, whatever it is asked.</summary>
-    [Alias("refuse")]
-    Task Refuse();
+    /// <summary>Throws the exception <paramref name="how"/> names: reject, unknown-command or not-committed.</summary>
+    [Alias("fail")]
+    Task Fail(string how);
 }
+
+/// <summary>What <see cref="UpgradeRoom.AddAndCall"/> adds, and the room it calls.</summary>
+public sealed record UpgradeCall(int By, string Room, string How);
 
 /// <summary>
 /// A stored room that a silo of 0.1.0-preview.1 (tests/GrainWire.PreviewSilo, which compiles this file too) and one of this
 /// version both have. Only here does it tell server code what has changed.
 /// </summary>
 [RoomType(Type)]
-public sealed class UpgradeRoom : RoomGrain<UpgradeState>, IUpgradeRoom
+public class UpgradeRoom : RoomGrain<UpgradeState>, IUpgradeRoom
 {
     public const string Type = "upgrade";
     public const string Topic = "task-1";
@@ -43,6 +46,11 @@ public sealed class UpgradeRoom : RoomGrain<UpgradeState>, IUpgradeRoom
             o.StorageProvider = Storage;
             o.LeaseTimeout = lease ?? o.LeaseTimeout;
         });
+        gw.ConfigureRoom(UpgradeRoomWithoutRollback.Type, o =>
+        {
+            o.StorageProvider = Storage;
+            o.Rollback = RollbackMode.None;
+        });
     }
 
     [OnMessage("add", From = CommandSenders.Any)]
@@ -59,7 +67,20 @@ public sealed class UpgradeRoom : RoomGrain<UpgradeState>, IUpgradeRoom
     [OnMessage("read", From = CommandSenders.Any)]
     public int Read(PlayerId player) => State.Value;
 
-    public Task Refuse() => ExecuteAsync(() => throw new RoomRejectedException("The room is full.", "full"));
+    public Task Fail(string how) => ExecuteAsync(() => throw how switch
+    {
+        "reject" => new RoomRejectedException("The room is full.", "full"),
+        "unknown-command" => new RoomUnknownCommandException("fly"),
+        _ => new RoomNotCommittedException(),
+    });
+
+    /// <summary>Changes the state, and then lets through what another room's grain method throws.</summary>
+    [OnMessage("add-and-call", From = CommandSenders.Any)]
+    public async Task AddAndCall(PlayerId player, UpgradeCall call)
+    {
+        State.Value += call.By;
+        await GrainFactory.GetGrain<IUpgradeRoom>(new RoomAddress(Type, call.Room).ToGrainId()).Fail(call.How);
+    }
 
     /// <summary>Lets the room go on on another silo, as Orleans does when it spreads the grains of a cluster.</summary>
     [OnMessage("move", From = CommandSenders.Any)]
@@ -68,6 +89,13 @@ public sealed class UpgradeRoom : RoomGrain<UpgradeState>, IUpgradeRoom
         RequestContext.Set(IPlacementDirector.PlacementHintKey, SiloAddress.FromParsableString(silo));
         MigrateOnIdle();
     }
+}
+
+/// <summary>The same room with <see cref="RollbackMode.None"/>.</summary>
+[RoomType(Type)]
+public sealed class UpgradeRoomWithoutRollback : UpgradeRoom
+{
+    public new const string Type = "upgrade-none";
 }
 
 /// <summary>Stores each state in a file, for silos in more than one process.</summary>
