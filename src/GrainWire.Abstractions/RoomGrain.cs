@@ -65,7 +65,7 @@ namespace GrainWire;
 /// The type of the room's state. It must be a class with a parameterless constructor, and it must be serializable
 /// when the room type has a storage provider.
 /// </typeparam>
-public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICommandRoom where TState : class, new()
+public abstract class RoomGrain<TState> : Grain, IRoomGrain, IRoomEventGrain, IInspectedRoom, ICommandRoom where TState : class, new()
 {
     private const string StateName = "grainwire-room";
 
@@ -483,10 +483,6 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
     /// current command has committed. Members get nothing of it, and it takes no place in their order of events.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// <b>Nobody can subscribe yet.</b> The room sends these events, but no host registers <see cref="IRoomEvents"/> until
-    /// the subscriptions are built.
-    /// </para>
     /// <para>
     /// The event is a hint: it may be lost, come twice or come out of order, and is never kept. Give the payload a
     /// revision, and keep in <see cref="State"/> what a subscriber has to be able to read again. An event sent in the
@@ -1506,6 +1502,79 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
         return reply;
     }
 
+    // ---------------------------------------------------------------- server code that listens
+    //
+    // None of these is an operation: they change nothing but who listens. They have the room's turn like every call, so
+    // an operation that begins after a subscription was registered sends to it.
+
+    /// <inheritdoc />
+    Task<RoomEventSubscribeReply> IRoomEventGrain.SubscribeEvents(RoomEventSubscribeRequest request)
+    {
+        RoomEventSubscribeReply reply = new() { Lease = RoomEventRegistrations.LeaseFor(_options.LeaseTimeout) };
+        if (!Record.Exists)
+        {
+            DeactivateOnIdle();
+            reply.Refusal = Wire.Codes.RoomNotFound;
+        }
+        else if (request.Incarnation != Record.Incarnation)
+        {
+            reply.Refusal = Wire.Codes.StaleRoom;
+        }
+        else
+        {
+            _eventRegistrations ??= new RoomEventRegistrations(LogAddress, request.Incarnation, _time);
+            if (!_eventRegistrations.TryAdd(request))
+            {
+                reply.Refusal = RoomEventsRefusedException.TooManySubscriptions;
+            }
+
+            CountListeners(_eventRegistrations);
+        }
+
+        return Task.FromResult(reply);
+    }
+
+    /// <inheritdoc />
+    Task<RoomEventRenewReply> IRoomEventGrain.RenewEvents(RoomEventRenewRequest request)
+    {
+        RoomEventRenewReply reply = new() { Lease = RoomEventRegistrations.LeaseFor(_options.LeaseTimeout) };
+        if (!Record.Exists)
+        {
+            DeactivateOnIdle();
+        }
+        else if (request.Incarnation == Record.Incarnation)
+        {
+            reply.RoomExists = true;
+            if (_eventRegistrations is { } registrations)
+            {
+                reply.Unknown = registrations.Renew(request);
+                CountListeners(registrations);
+            }
+            else
+            {
+                reply.Unknown = [.. request.Numbers, .. request.Pending];
+            }
+        }
+
+        return Task.FromResult(reply);
+    }
+
+    /// <inheritdoc />
+    Task IRoomEventGrain.UnsubscribeEvents(RoomEventUnsubscribeRequest request)
+    {
+        if (!Record.Exists)
+        {
+            DeactivateOnIdle();
+        }
+        else if (_eventRegistrations is { } registrations && request.Incarnation == registrations.Incarnation)
+        {
+            registrations.Remove(request.ProcessId, request.Number);
+            CountListeners(registrations);
+        }
+
+        return Task.CompletedTask;
+    }
+
     // ---------------------------------------------------------------- the pipeline
 
     private RoomRecord<TState> Record => _storage is not null ? _storage.State : _memory;
@@ -1878,6 +1947,12 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
         // An in-memory room with nobody in it ceases to exist, unless it still has something to do.
         bool abandoned = !scope.Close && _storage is null && record.Exists && record.Members.Count == 0 && !HoldsEmptyRoom;
 
+        // The room ends with this operation, so nobody listens any more to what it sent to the server.
+        if (scope.Close || abandoned)
+        {
+            EndListeners(RoomEventsEnd.RoomClosed);
+        }
+
         // Closing: every connection still attached gets a final "closed" notice in the same batches, then the
         // activation drops its runtime state and deactivates.
         if (scope.Close)
@@ -1914,7 +1989,7 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
 
             // A command that failed sends nothing to the server, so neither does the presence hook that ran because the
             // command attached its sender.
-            if (!abandoned && !op.CommandFailed && scope.ServerEvents is { } events && _eventRegistrations is { } registrations)
+            if (!op.CommandFailed && scope.ServerEvents is { } events && _eventRegistrations is { } registrations)
             {
                 SendToListeners(registrations, events);
             }
@@ -2186,24 +2261,62 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
     /// </summary>
     private void SendToListeners(RoomEventRegistrations registrations, List<(string Topic, string Name, byte[]? Data)> events)
     {
-        foreach ((IRoomEventObserver observer, RoomEventBatch batch) in
-            registrations.Address(new RoomAddress(RoomType, RoomId), Record.Incarnation ?? "", events))
+        foreach ((IRoomEventObserver observer, RoomEventBatch batch) in registrations.Address(events))
         {
-            try
+            HandToListener(observer, batch);
+        }
+    }
+
+    /// <summary>
+    /// Ends every subscription to the room's events and tells the processes, if they can be reached. One that misses it
+    /// learns it with its next renewal.
+    /// </summary>
+    private void EndListeners(RoomEventsEnd end)
+    {
+        if (_eventRegistrations is not { } registrations)
+        {
+            return;
+        }
+
+        foreach ((IRoomEventObserver observer, RoomEventBatch notice) in registrations.EndAll(end))
+        {
+            HandToListener(observer, notice);
+        }
+
+        CountListeners(registrations);
+    }
+
+    private void HandToListener(IRoomEventObserver observer, RoomEventBatch batch)
+    {
+        try
+        {
+            // One-way: the room does not wait for delivery, and nobody repairs a lost batch.
+            _ = observer.Deliver(batch);
+        }
+        catch (Exception ex)
+        {
+            // At this level, and checked first, for the reasons in Send.
+            if (_log.IsEnabled(LogLevel.Debug))
             {
-                // One-way: the room does not wait for delivery, and nobody repairs a lost batch.
-                _ = observer.Deliver(batch);
+                _log.LogDebug(LogIds.Exception(ex, LogAddress),
+                    "Room {RoomType}/{Room} could not hand events for server code to a process that listens.", RoomType,
+                    LogIds.Room(LogAddress));
             }
-            catch (Exception ex)
-            {
-                // At this level, and checked first, for the reasons in Send.
-                if (_log.IsEnabled(LogLevel.Debug))
-                {
-                    _log.LogDebug(LogIds.Exception(ex, LogAddress),
-                        "Room {RoomType}/{Room} could not hand events for server code to a process that listens.", RoomType,
-                        LogIds.Room(LogAddress));
-                }
-            }
+        }
+    }
+
+    /// <summary>
+    /// Brings the silo's counts of listeners in line with the room, after each change of its registrations, and lets go of
+    /// them when nobody listens any more.
+    /// </summary>
+    private void CountListeners(RoomEventRegistrations registrations)
+    {
+        (int processes, int subscriptions) = registrations.Counted;
+        _table.CountListeners(RoomType, registrations.Processes - processes, registrations.Subscriptions - subscriptions);
+        registrations.Counted = (registrations.Processes, registrations.Subscriptions);
+        if (registrations.Processes == 0)
+        {
+            _eventRegistrations = null;
         }
     }
 
@@ -2224,6 +2337,13 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
             if (Record.Exists)
             {
                 _summary.Creating = false;
+            }
+
+            // A room can turn out to be gone, or to be another one: a delete that worked and was reported as failed, or
+            // another activation that closed it. Its listeners were the old room's.
+            if (_eventRegistrations is { } listened && (!Record.Exists || Record.Incarnation != listened.Incarnation))
+            {
+                EndListeners(RoomEventsEnd.RoomClosed);
             }
         }
         catch (Exception ex)
@@ -2320,8 +2440,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
         ReconcileRuntime(retryDelay: TimeSpan.Zero);
         UpdateTable();
 
-        // Periodically drops gateways that stopped renewing. KeepAlive = false: this timer alone does not keep an
-        // idle room activated.
+        // Periodically drops gateways and listening processes that stopped renewing. KeepAlive = false: this timer alone
+        // does not keep an idle room activated.
         this.RegisterGrainTimer(CheckLeases,
             new GrainTimerCreationOptions
             {
@@ -2332,6 +2452,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
 
     private Task OnRoomStopped(CancellationToken cancellationToken)
     {
+        // A room without storage does not come back as the same one.
+        EndListeners(_storage is null ? RoomEventsEnd.RoomClosed : RoomEventsEnd.Interrupted);
         _table.Remove(_summary);
         return Task.CompletedTask;
     }
@@ -2352,9 +2474,6 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
         _history = null;
         _commands = null;
 
-        // They were for this incarnation. The activation can go on to run work of its own (a grain method that calls
-        // ExecuteAsync again), which must not reach them.
-        _eventRegistrations = null;
         _runtime.Clear();
         _online = 0;
         _connectionOwner.Clear();
@@ -2383,12 +2502,6 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
         record.State = new TState();
         DeactivateOnIdle();
     }
-
-    /// <summary>
-    /// The processes that listen to this room's events for server code. A room that nobody asks for it has none. Only a
-    /// room that exists may register one, since closing is what removes them.
-    /// </summary>
-    internal RoomEventRegistrations EventRegistrations => _eventRegistrations ??= new RoomEventRegistrations();
 
     // ---------------------------------------------------------------- connections, presence, leases
 
@@ -2569,13 +2682,21 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IInspectedRoom, ICo
 
     /// <summary>
     /// Treats a gateway that has not called for <see cref="RoomOptions.LeaseTimeout"/> as gone (crashed or cut off)
-    /// and detaches its connections, so their members go "reconnecting" instead of looking online forever.
+    /// and detaches its connections, so their members go "reconnecting" instead of looking online forever. Forgets the
+    /// processes that listen and have not called for as long.
     /// </summary>
     private async Task CheckLeases()
     {
         if (_ended?.DropExpired(Now) == true)
         {
             _ended = null;
+        }
+
+        if (_eventRegistrations is { } registrations)
+        {
+            // Nobody is told and nothing is saved, so this needs no operation.
+            registrations.DropExpired(RoomEventRegistrations.LeaseFor(_options.LeaseTimeout));
+            CountListeners(registrations);
         }
 
         if (_gateways.Count == 0)

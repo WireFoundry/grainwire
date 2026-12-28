@@ -176,7 +176,7 @@ Any other exception from a handler undoes the command, and the client gets the c
 | API | Purpose |
 |---|---|
 | `silo.AddGrainWire()` | Registers what room grains need in the Orleans silo, and `IRoomCommands`. |
-| `client.AddGrainWireClient()` | For a host that is only an Orleans client (a standalone gateway, or an app that sends rooms commands): registers `IRoomCommands` and the default `IRoomSerializer`. |
+| `client.AddGrainWireClient()` | For a host that is only an Orleans client (a standalone gateway, or an app that sends rooms commands or listens to them): registers `IRoomCommands`, `IRoomEvents` and the default `IRoomSerializer`. |
 | `gw.ConfigureRoom("chess", options => ...)` | Sets the options of one room type. |
 | `gw.ConfigureAllRooms(options => ...)` | Sets options for every room type. A room type's own settings are applied after these. |
 | `gw.ConfigureUserChannels(options => ...)` | Sets the options of the user channel (room type `$user`): its grace period, its history and the storage provider that keeps notices for users who are away. See [A channel for each user](rooms.md#a-channel-for-each-user). |
@@ -198,8 +198,8 @@ The options of a room type (`RoomOptions`):
 | `MaxMembers` | 1000 | The most members a room can hold. Further joins get the code `room-full`. |
 | `StorageProvider` | none | Name of an Orleans grain storage provider. Without one the room lives in memory only. |
 | `Rollback` | `Copy` | How a failed handler is undone. `None` skips the copy; use it only when state is large and every handler checks everything before it changes anything. |
-| `LeaseTimeout` | 25 s | A gateway that has not been heard from for this long is treated as gone. |
-| `LeaseCheckInterval` | 5 s | How often the room looks for gateways that are gone. |
+| `LeaseTimeout` | 25 s | A gateway that has not been heard from for this long is treated as gone, and so is a process that listens to the room's [events for the server](#events-for-the-server). |
+| `LeaseCheckInterval` | 5 s | How often the room looks for gateways and listening processes that are gone. |
 | `DedupCapacity` | 16,384 | How many command ids the room remembers in all, so a retried command does not run twice: those younger than `DedupWindow`, the newest first, at least this many however long the player keys are. The room keeps the handlers' results apart, up to 2 MiB, and none over 16 KiB; a retry whose result is no longer kept gets `unavailable`. |
 | `DedupWindow` | 10 min | How long a command id is remembered, up to `DedupCapacity`. An id can be remembered for longer, until the rest of its block ages out. |
 | `History` | see below | How much of the events the room keeps stays readable (`RoomHistoryOptions`). |
@@ -272,11 +272,8 @@ are the ones a member gets: the handler's own code or `rejected`, `forbidden`, `
 
 ### Events for the server
 
-**Nobody can subscribe yet.** Rooms send these events, but no host registers `IRoomEvents`. Its types are there to compile
-against.
-
-A room tells server code what has changed with `SendToServer(topic, name, data)`, and `IRoomEvents` will subscribe
-to one topic of one room. The event leaves the room once the operation that sent it has committed, and members get nothing
+A room tells server code what has changed with `SendToServer(topic, name, data)`, and `IRoomEvents` subscribes to one topic
+of one room. `silo.AddGrainWire()` and `client.AddGrainWireClient()` register it. Get it from dependency injection. The event leaves the room once the operation that sent it has committed, and members get nothing
 of it. One operation sends at most 64 of these events, with at most 256 KiB of payloads together. Past that `SendToServer`
 throws `InvalidOperationException`.
 [The design](specs/2026-12-27-room-events-for-server-code-amendment-design.md) says what is promised, how to recover
@@ -284,10 +281,10 @@ from a loss, and the limits.
 
 | Type | Purpose |
 |---|---|
-| `IRoomEvents` | `SubscribeAsync(room, incarnation, topic, cancellationToken)` returns a `RoomEventSubscription` once the room has confirmed it. |
-| `RoomEventSubscription` | `ReadAllAsync(cancellationToken)` gives the events until the subscription ends, to one reader at a time. `End` says why it ended, `DisposeAsync()` ends it. |
+| `IRoomEvents` | `SubscribeAsync(room, incarnation, topic, cancellationToken)` returns a `RoomEventSubscription` once the room has confirmed it. `incarnation` is the `Incarnation` of the room to listen to: another one is refused. Canceling leaves no subscription behind. Once the host stops, it throws `ObjectDisposedException`. |
+| `RoomEventSubscription` | `ReadAllAsync(cancellationToken)` gives the events until the subscription ends, to one reader at a time. `End` says why it ended, `DisposeAsync()` ends it. Dispose it also when it has ended: what nobody has read counts for the 64 MiB of payloads that may wait in a process. |
 | `RoomServerEvent` | `Room`, `Incarnation`, `Topic`, `Name` and `Data` (a `RoomPayload`). |
-| `RoomEventsEnd` | `Disposed`, `Overflow` (the reader was too slow), `Interrupted` (events may be missing) or `RoomClosed`. After `Overflow` and `Interrupted`, subscribe again and then read the room. |
+| `RoomEventsEnd` | `Disposed` (by the app, or its host stopped), `Overflow` (the reader was too slow), `Interrupted` (events may be missing) or `RoomClosed`. After `Overflow` and `Interrupted`, subscribe again and then read the room. |
 | `RoomEventsRefusedException` | There is no subscription. `Code` is `room-not-found`, `stale-room` or `too-many-subscriptions`. |
 
 ## The client API

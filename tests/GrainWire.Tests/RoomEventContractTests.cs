@@ -5,6 +5,7 @@ using GrainWire.Tests.Support;
 using Microsoft.CodeAnalysis;
 using Microsoft.Extensions.DependencyInjection;
 using Orleans.Serialization;
+using Orleans.TestingHost;
 
 namespace GrainWire.Tests;
 
@@ -132,9 +133,10 @@ public class RoomEventContractTests(ClusterFixture fixture)
     }
 
     [Fact]
-    public void Nothing_registers_the_service_before_subscriptions_are_built()
+    public void A_silo_and_an_Orleans_client_have_the_service()
     {
-        Assert.Null(fixture.Cluster.Client.ServiceProvider.GetService<IRoomEvents>());
+        Assert.NotNull(fixture.Cluster.Client.ServiceProvider.GetService<IRoomEvents>());
+        Assert.NotNull(Assert.IsType<InProcessSiloHandle>(fixture.Cluster.Primary).SiloHost.Services.GetService<IRoomEvents>());
     }
 
     [Fact]

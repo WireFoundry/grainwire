@@ -95,7 +95,8 @@ public sealed class MetricsRegistrationTests
         using Refusing refusing = new Refusing().Start();
         using RoomMetrics rooms = new(new RoomTable());
         using GatewayMetrics gateway = new();
-        Assert.Equal(17, refusing.Thrown);
+        using RoomEventMetrics events = new(new RoomEventReaders(new JsonRoomSerializer()), factory: null);
+        Assert.Equal(22, refusing.Thrown);
 
         Assert.False(rooms.TimesCommands);
         Assert.False(rooms.TimesSaves);
@@ -116,6 +117,7 @@ public sealed class MetricsRegistrationTests
         gateway.ConnectionExpired();
         gateway.Delivered("chess", 1);
         gateway.BatchesDropped("chess", 1);
+        events.Ended("chess", RoomEventsEnd.Overflow, dropped: 1);
     }
 
     /// <summary>

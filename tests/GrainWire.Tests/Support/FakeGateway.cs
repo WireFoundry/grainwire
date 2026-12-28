@@ -2,6 +2,7 @@
 using System.Text.Json;
 using GrainWire.Internal;
 using GrainWire.Protocol;
+using Microsoft.Extensions.Configuration;
 using Orleans.TestingHost;
 
 namespace GrainWire.Tests.Support;
@@ -24,11 +25,17 @@ public sealed class ClusterFixture : IAsyncLifetime
     {
         TestClusterBuilder builder = new(1);
         builder.AddSiloBuilderConfigurator<SiloConfigurator>();
+        builder.AddClientBuilderConfigurator<ClientConfigurator>();
         Cluster = builder.Build();
         await Cluster.DeployAsync();
     }
 
     public async Task DisposeAsync() => await Cluster.DisposeAsync();
+
+    private sealed class ClientConfigurator : IClientBuilderConfigurator
+    {
+        public void Configure(IConfiguration configuration, IClientBuilder clientBuilder) => clientBuilder.AddGrainWireClient();
+    }
 
     private sealed class SiloConfigurator : ISiloConfigurator
     {

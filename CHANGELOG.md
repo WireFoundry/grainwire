@@ -10,14 +10,16 @@
 - The client for Python is tested as the wheel a user installs, on Python 3.11 to 3.15. CI keeps the wheel with a record of
   the gateway's commit, the protocol version and what the tests passed with
   ([#109](https://github.com/WireFoundry/grainwire/issues/109)). It is not on PyPI yet.
-- `GrainWire.Abstractions`: a room's events for server code. Rooms send them, but nobody can subscribe yet: no host
-  registers `IRoomEvents`.
+- `GrainWire.Abstractions`: a room's events for server code. `AddGrainWire` and `AddGrainWireClient` register `IRoomEvents`.
   - New: `RoomGrain.SendToServer(topic, name, data)`, `IRoomEvents.SubscribeAsync(room, incarnation, topic)`,
     `RoomEventSubscription`, `RoomServerEvent`, `RoomEventsEnd` and `RoomEventsRefusedException`. A room tells server
     code what has changed, after its commit and only what it sends to a topic. One operation sends at most 64 of these
-    events, with at most 256 KiB of payloads. See
+    events, with at most 256 KiB of payloads. A subscription never goes on with a known gap: it ends, and says why. See
     [the design](docs/specs/2026-12-27-room-events-for-server-code-amendment-design.md). A room that already has a method
     `SendToServer` with the same parameters gets the compiler warning CS0108.
+  - New: the meter `GrainWire` reports who listens to the rooms of a silo, and the subscriptions of a process, how they ended
+    and what an overflow dropped. So a host that is only an Orleans client has this meter too. See
+    [Metrics](docs/metrics.md#events-for-server-code).
   - Fixed: `RoomAddress.IsValidSegment` accepted a name that ends with a line break. Server code could so name a room or
     a command that no client can.
 

@@ -101,11 +101,14 @@ internal sealed class RecordingListener : IRoomEventObserver
 /// <summary>The calls of a <see cref="ScriptedRoom"/> that are not a gateway's.</summary>
 internal interface IScriptedRoom : IGrainWithStringKey
 {
-    /// <summary>Registers a subscription of one of <see cref="RoomScript.Listeners"/>.</summary>
-    Task ListenHere(string process, long number, string topic);
+    /// <summary>
+    /// Registers a subscription of one of <see cref="RoomScript.Listeners"/>, as the request of a process does.
+    /// </summary>
+    /// <returns>Why the room refused it, or null.</returns>
+    Task<string?> ListenHere(string process, long number, string topic);
 
-    /// <summary>Registers a subscription, as the request of a real process does.</summary>
-    Task Listen(RoomEventSubscribeRequest request);
+    /// <summary>Lets Orleans stop the activation once this call is over.</summary>
+    Task Deactivate();
 
     /// <summary>Runs <see cref="RoomScript.Run"/> through <c>ExecuteAsync</c>, up to the given number of times.</summary>
     /// <returns>The name of the first exception's type, which ends it, or null when there was none.</returns>
@@ -151,21 +154,18 @@ public abstract class ScriptedRoom : RoomGrain<AnnouncerState>, IScriptedRoom
 
     public Task Nested(Func<Task> work) => ExecuteAsync(work);
 
-    Task IScriptedRoom.ListenHere(string process, long number, string topic)
-    {
-        EventRegistrations.Add(new RoomEventSubscribeRequest
+    async Task<string?> IScriptedRoom.ListenHere(string process, long number, string topic) =>
+        (await ((IRoomEventGrain)this).SubscribeEvents(new RoomEventSubscribeRequest
         {
             Process = new RoomEventProcess { Id = process, Observer = Script.Listeners[process] },
             Incarnation = Incarnation!,
             Topic = topic,
             Number = number,
-        });
-        return Task.CompletedTask;
-    }
+        })).Refusal;
 
-    Task IScriptedRoom.Listen(RoomEventSubscribeRequest request)
+    Task IScriptedRoom.Deactivate()
     {
-        EventRegistrations.Add(request);
+        DeactivateOnIdle();
         return Task.CompletedTask;
     }
 
@@ -213,6 +213,17 @@ public sealed class TrustingScriptedRoom : ScriptedRoom;
 [RoomType("pscripted-none")]
 public sealed class PersistentTrustingScriptedRoom : ScriptedRoom;
 
+/// <summary>
+/// In memory, with a lease of 6 seconds that is checked every 0.1 seconds: short enough to wait for, and long enough that a
+/// pause of the test process does not cut off a process that renews.
+/// </summary>
+[RoomType("scripted-lease")]
+public sealed class ShortLeaseScriptedRoom : ScriptedRoom;
+
+/// <summary>In memory, with a lease shorter than any that listening processes can keep, checked every 10 ms.</summary>
+[RoomType("scripted-tiny-lease")]
+public sealed class TinyLeaseScriptedRoom : ScriptedRoom;
+
 /// <summary>The settings of the rooms that send events to server code.</summary>
 public static class EventRooms
 {
@@ -222,6 +233,16 @@ public static class EventRooms
         {
             Short(o);
             o.StorageProvider = TestSilo.Storage;
+        })
+        .ConfigureRoom("scripted-lease", o =>
+        {
+            o.LeaseTimeout = TimeSpan.FromSeconds(6);
+            o.LeaseCheckInterval = TimeSpan.FromMilliseconds(100);
+        })
+        .ConfigureRoom("scripted-tiny-lease", o =>
+        {
+            o.LeaseTimeout = TimeSpan.FromMilliseconds(50);
+            o.LeaseCheckInterval = TimeSpan.FromMilliseconds(10);
         })
         .ConfigureRoom("scripted-none", o => o.Rollback = RollbackMode.None)
         .ConfigureRoom("pscripted-none", o =>

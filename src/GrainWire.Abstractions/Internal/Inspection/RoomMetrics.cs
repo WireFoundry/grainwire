@@ -28,7 +28,7 @@ internal sealed class RoomMetrics : IDisposable
     // Indexed by ProblemKind.
     private static readonly string[] s_kinds = ["command", "hook", "execute", "snapshot", "save", "reload"];
 
-    private const string RoomTypeTag = "grainwire.room.type";
+    internal const string RoomTypeTag = "grainwire.room.type";
     private const string CommandTag = "grainwire.command";
     private const string OutcomeTag = "grainwire.outcome";
     private const string ReasonTag = "grainwire.departure.reason";
@@ -62,17 +62,15 @@ internal sealed class RoomMetrics : IDisposable
     {
         ArgumentNullException.ThrowIfNull(table);
         _table = table;
-        string? version = typeof(RoomMetrics).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-
-        // Without the source revision that follows a plus sign: a meter's version is the package's.
-        version = version?.Split('+')[0];
-        _meter = factory is null
-            ? new Meter(MeterName, version)
-            : factory.Create(new MeterOptions(MeterName) { Version = version });
+        _meter = CreateMeter(factory);
         SafeInstruments.Create(() => _meter.CreateObservableUpDownCounter("grainwire.room.active", ObserveActive,
             unit: "{room}", description: "Rooms active on this silo."));
         SafeInstruments.Create(() => _meter.CreateObservableUpDownCounter("grainwire.room.members.online", ObserveOnline,
             unit: "{member}", description: "Members online in the rooms active on this silo."));
+        SafeInstruments.Create(() => _meter.CreateObservableUpDownCounter("grainwire.room.listeners", ObserveListeners,
+            unit: "{process}", description: "Processes that listen to the events for server code of the rooms active on this silo."));
+        SafeInstruments.Create(() => _meter.CreateObservableUpDownCounter("grainwire.room.subscriptions", ObserveSubscriptions,
+            unit: "{subscription}", description: "Subscriptions those processes have to the rooms active on this silo."));
         _created = SafeInstruments.Create(() => _meter.CreateCounter<long>("grainwire.room.created", "{room}",
             "Rooms created and committed."));
         _closed = SafeInstruments.Create(() => _meter.CreateCounter<long>("grainwire.room.closed", "{room}",
@@ -92,6 +90,22 @@ internal sealed class RoomMetrics : IDisposable
             advice: new InstrumentAdvice<long> { HistogramBucketBoundaries = s_sizeBuckets }));
         _problems = SafeInstruments.Create(() => _meter.CreateCounter<long>("grainwire.room.problems", "{problem}",
             "Problems a room's developer or an operator should look at. A rejection is none."));
+    }
+
+    /// <summary>
+    /// Creates the <c>GrainWire</c> meter. A host's factory gives everybody who asks the same one.
+    /// </summary>
+    /// <param name="factory">The host's meter factory, or null to create the meter directly.</param>
+    /// <returns>The meter.</returns>
+    internal static Meter CreateMeter(IMeterFactory? factory)
+    {
+        string? version = typeof(RoomMetrics).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+
+        // Without the source revision that follows a plus sign: a meter's version is the package's.
+        version = version?.Split('+')[0];
+        return factory is null
+            ? new Meter(MeterName, version)
+            : factory.Create(new MeterOptions(MeterName) { Version = version });
     }
 
     /// <summary>Whether anyone listens to <c>command.duration</c>.</summary>
@@ -180,6 +194,12 @@ internal sealed class RoomMetrics : IDisposable
 
     private IEnumerable<Measurement<int>> ObserveOnline() =>
         Observe(static room => room.Online);
+
+    private IEnumerable<Measurement<long>> ObserveListeners() =>
+        _table.Listeners.Select(static type => new Measurement<long>(type.Processes, new KeyValuePair<string, object?>(RoomTypeTag, type.RoomType)));
+
+    private IEnumerable<Measurement<long>> ObserveSubscriptions() =>
+        _table.Listeners.Select(static type => new Measurement<long>(type.Subscriptions, new KeyValuePair<string, object?>(RoomTypeTag, type.RoomType)));
 
     private List<Measurement<int>> Observe(Func<RoomSummary, int> value)
     {

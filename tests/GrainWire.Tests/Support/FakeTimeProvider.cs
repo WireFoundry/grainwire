@@ -4,7 +4,8 @@ namespace GrainWire.Tests.Support;
 /// A clock that moves only when the test says so, with timers that fire, on the test's thread, when it is moved past
 /// their due time. Periodic timers are not supported: the code under test arms its timers one shot at a time. Its
 /// timestamps count the time <see cref="Advance"/> moved it, and <see cref="AdjustUtc"/> changes only the time of day,
-/// as a correction of a machine's clock does.
+/// as a correction of a machine's clock does. As with a real timer, the callback runs in the execution context the timer was
+/// made in.
 /// </summary>
 public sealed class FakeTimeProvider(DateTimeOffset start) : TimeProvider
 {
@@ -146,6 +147,9 @@ public sealed class FakeTimeProvider(DateTimeOffset start) : TimeProvider
 
     private sealed class FakeTimer(FakeTimeProvider owner, TimerCallback callback, object? state) : ITimer
     {
+        // Null when the flow was suppressed.
+        private readonly ExecutionContext? _context = ExecutionContext.Capture();
+
         /// <summary>When it fires next; null while it is not armed. Read and written under the owner's lock.</summary>
         public DateTimeOffset? Due { get; set; }
 
@@ -158,7 +162,17 @@ public sealed class FakeTimeProvider(DateTimeOffset start) : TimeProvider
             }
         }
 
-        public void Fire() => callback(state);
+        public void Fire()
+        {
+            if (_context is null)
+            {
+                callback(state);
+            }
+            else
+            {
+                ExecutionContext.Run(_context, _ => callback(state), null);
+            }
+        }
 
         public void Dispose()
         {

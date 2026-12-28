@@ -124,7 +124,8 @@ to whatever collects its metrics; a meter the host does not have reports nothing
 |---|---|
 | One process: a silo with the gateway | `GrainWire` (the rooms), `GrainWire.Server` (the gateway), `MqttWire.Server` (connections, messages and bytes) |
 | A silo without a gateway | `GrainWire` |
-| A gateway that is only an Orleans client | `GrainWire.Server`, `MqttWire.Server` |
+| A gateway that is only an Orleans client | `GrainWire.Server`, `MqttWire.Server`, and `GrainWire` for the [events its own code listens to](metrics.md#events-for-server-code) |
+| Another Orleans client with `AddGrainWireClient()` | `GrainWire`, for the same |
 | A player's process on `GrainWire.Client` | `GrainWire.Client` |
 
 ```csharp

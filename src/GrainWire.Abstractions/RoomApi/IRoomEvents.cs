@@ -7,7 +7,8 @@ namespace GrainWire;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>Not available yet.</b> This is the contract. No host registers the service until the subscriptions are built.
+/// <c>AddGrainWire</c> and <c>AddGrainWireClient</c> register it. Upgrade every silo to a version with these events before
+/// the first host that subscribes.
 /// </para>
 /// <para>
 /// <b>An event is a hint, not a record.</b> It may be lost, come twice or come out of order, and there is no history.
@@ -34,6 +35,11 @@ namespace GrainWire;
 /// <para>
 /// A subscription makes nobody a member of the room, and gets none of the events the room sends its members. The room
 /// does not ask who listens: server code is trusted, and has to check itself what it may show to whom.
+/// </para>
+/// <para>
+/// A subscription ends as <see cref="RoomEventsEnd.Disposed"/> when Orleans stops in its host, which is after the web server
+/// has waited for its requests. An endpoint that streams for long ends sooner when it also watches
+/// <c>IHostApplicationLifetime.ApplicationStopping</c>.
 /// </para>
 /// </remarks>
 public interface IRoomEvents
@@ -66,9 +72,16 @@ public interface IRoomEvents
     /// The room does not exist or has another incarnation, or a limit is reached.
     /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
+    /// <exception cref="ObjectDisposedException">The host is stopping, or has stopped.</exception>
     /// <remarks>
+    /// <para>
     /// An exception from Orleans (a timeout, a lost silo, a silo of a version without these events) means that there is
     /// no subscription. Trying again is safe.
+    /// </para>
+    /// <para>
+    /// The room confirms in a turn of its own. So a handler or hook must not wait for a subscription to its own room: the
+    /// room would wait for itself, until Orleans gives up the call.
+    /// </para>
     /// </remarks>
     Task<RoomEventSubscription> SubscribeAsync(
         RoomAddress room, string incarnation, string topic, CancellationToken cancellationToken = default);

@@ -879,6 +879,9 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
         public TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
+    /// <summary>Room ids for which the delete of the room record works and is then reported as failed, as after a timeout.</summary>
+    public static readonly ConcurrentDictionary<string, bool> FailAfterRecordClears = new();
+
     /// <summary>Room ids for which the reads of the room record fail.</summary>
     public static readonly ConcurrentDictionary<string, bool> FailRecordReads = new();
 
@@ -1097,6 +1100,11 @@ public sealed class SharedTestStorage(Serializer serializer, IGrainStorageSerial
         }
 
         s_store.TryRemove(key, out _);
+        if (!IsAnyBlock(stateName) && FailAfterRecordClears.ContainsKey(grainId.Key.ToString()))
+        {
+            throw Failure(grainId);
+        }
+
         grainState.State = Activator.CreateInstance<T>();
         grainState.ETag = null;
         grainState.RecordExists = false;
