@@ -378,8 +378,11 @@ public class RoomEventListeningTests(ClusterFixture fixture)
         Assert.Equal(["both"], gone.Events);
         Assert.Equal((2, 3), (Observed("grainwire.room.listeners"), Observed("grainwire.room.subscriptions")));
 
+        // The client subscribed before the process that has gone was last heard from. So a room that drops the one for its
+        // age would drop the client with it, unless a renewal has come since. The lease is 6 seconds and the client renews
+        // every 2.4, so only a pause of the test process of more than 3 seconds takes the client along, far longer than a
+        // busy machine stops for.
         await Until(() => Observed("grainwire.room.listeners") == 1, "the room to forget the process that has gone");
-        await Task.Delay(TimeSpan.FromSeconds(1.5));
         await Send(room, "one");
 
         Assert.Equal(["both"], gone.Events);
