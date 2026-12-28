@@ -467,12 +467,26 @@ async function route(): Promise<void> {
   story?.end();
   fit();
   show();
-  if (old && !old.closed) await old.leave().catch(() => {});
-  if (id) await join(id, making?.id === id ? making.role : undefined);
+  const role = making?.id === id ? making?.role : undefined;
+  const before = turn;
+  turn = (async () => {
+    await before.catch(() => {});
+    if (old && !old.closed) await old.leave().catch(() => {});
+    // There is a room already when the player went away and came back to this link while it was being joined.
+    if (id && !room) await join(id, role);
+  })();
+  await turn;
 }
+
+/**
+ * The joins and leaves, one after the other. The server lets a connection into one heist at a time, so a player who goes
+ * back and picks again before the first heist has answered has to leave it first.
+ */
+let turn: Promise<void> = Promise.resolve();
 
 async function join(id: string, role: Side | undefined): Promise<void> {
   const here = () => location.hash === `#/h/${id}`;
+  if (!here()) return;
   try {
     if (!client) {
       client = await connect({ url: `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/mqtt`, token: secret() });
@@ -484,8 +498,13 @@ async function join(id: string, role: Side | undefined): Promise<void> {
     }
 
     const joined = await client.join(NightjarRoom, id, { create: role !== undefined, options: { role } });
-    making = undefined;
-    if (!here()) return void joined.leave().catch(() => {});
+    if (making?.id === id) making = undefined;
+    if (!here()) {
+      await joined.leave().catch(() => {});
+      return;
+    }
+
+    ended = undefined;
     side = joined.you?.role === "hacker" ? "hacker" : "agent";
     room = joined;
   } catch (error) {
@@ -540,7 +559,7 @@ const full = "The museum is full of thieves tonight. Try again in a few minutes.
 function whyNot(error: unknown): string {
   if (error instanceof Error && "code" in error && error.code === "room-not-found") return "There is no heist at this link any more.";
   if (error instanceof RejectedError && error.code === "create-denied") return full;
-  if (error instanceof RejectedError) return "This heist has its two players already.";
+  if (error instanceof RejectedError && ["room-full", "join-rejected"].includes(error.code)) return "This heist has its two players already.";
   console.warn(error);
   // 151 is MQTT's "quota exceeded": the server has as many players as it takes.
   if (error instanceof ConnectError && error.reasonCode === 151) return full;

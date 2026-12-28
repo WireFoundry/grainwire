@@ -13,6 +13,10 @@ interface Player {
   heard: () => string;
   goOffline: () => Promise<void>;
   goOnline: () => void;
+  /** Keeps back what the server sends from this browser's next join on, and resolves once that join is on its way. */
+  holdNextJoin: () => Promise<void>;
+  /** Lets the browser have what was kept back. */
+  letGo: () => void;
 }
 
 /** A player in their own browser context, with a switch that cuts their connection like a network failure. */
@@ -27,6 +31,8 @@ async function player(browser: Browser, viewport?: ViewportSize): Promise<Player
   const page = await context.newPage();
 
   let offline = false;
+  let joining: (() => void) | undefined;
+  let held: (() => void)[] | undefined;
   const heard: Buffer[] = [];
   const open = new Set<WebSocketRoute>();
   await page.routeWebSocket(/\/mqtt$/, (socket) => {
@@ -38,7 +44,17 @@ async function player(browser: Browser, viewport?: ViewportSize): Promise<Player
     const server = socket.connectToServer();
     server.onMessage((message) => {
       heard.push(Buffer.from(message));
-      socket.send(message);
+      if (held) held.push(() => socket.send(message));
+      else socket.send(message);
+    });
+    socket.onMessage((message) => {
+      if (joining && Buffer.from(message).includes("sys/join")) {
+        held = [];
+        joining();
+        joining = undefined;
+      }
+
+      server.send(message);
     });
     open.add(socket);
     socket.onClose(() => {
@@ -56,6 +72,11 @@ async function player(browser: Browser, viewport?: ViewportSize): Promise<Player
     },
     goOnline: () => {
       offline = false;
+    },
+    holdNextJoin: () => new Promise((resolve) => (joining = resolve)),
+    letGo: () => {
+      held?.forEach((send) => send());
+      held = undefined;
     },
   };
 }
@@ -362,6 +383,32 @@ test("both browsers show the agent at the same place at the same time, and the d
     "0",
     "yes",
   ]);
+});
+
+test("a player who goes back before a heist has answered, and picks again, gets the second one", async ({ browser }) => {
+  const { page, holdNextJoin, letGo } = await player(browser);
+  const link = page.getByLabel("Link for your partner");
+  await page.goto("/");
+  await page.getByRole("button", { name: "Be the agent" }).click();
+  await expect(link).toBeVisible();
+  await page.goBack();
+
+  const joining = holdNextJoin();
+  await page.getByRole("button", { name: "Be the agent" }).click();
+  await joining;
+  const first = page.url();
+  await page.goBack();
+  await page.getByRole("button", { name: "Be the hacker" }).click();
+  await expect(page).not.toHaveURL(first);
+  // What the server answers to the first join comes now, when the page wants to be in the second heist.
+  await page.waitForTimeout(500);
+  letGo();
+
+  await expect(link).toHaveValue(page.url());
+  await expect(page.getByText("You are not in")).toBeHidden();
+  const partner = await player(browser);
+  await partner.page.goto(page.url(), { waitUntil: "commit" });
+  await expect(partner.page.locator("#story")).toBeVisible({ timeout: 60_000 });
 });
 
 test("an alarm sends the agent back to the door, and a third browser finds no seat", async ({ browser }) => {
