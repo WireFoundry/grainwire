@@ -274,7 +274,9 @@ public class RoomHistoryTests(ClusterFixture fixture)
     [Fact]
     public async Task A_member_who_was_removed_and_joins_again_continues_above_their_old_position()
     {
-        (FakeGateway gateway, RoomAddress room, string incarnation) = await TwoPlayers("quick");
+        // Not "quick": with its short lease, a pause of the test process cuts alice off too, and she never hears that bob
+        // was removed.
+        (FakeGateway gateway, RoomAddress room, string incarnation) = await TwoPlayers("short-grace");
         string epoch = (await gateway.Sync(room, "alice", "a1", incarnation, null, -1)).Snapshot!.Epoch;
         await Say(gateway, room, "one");
         await Say(gateway, room, "two");
@@ -282,16 +284,9 @@ public class RoomHistoryTests(ClusterFixture fixture)
         List<Delivered> bob = await gateway.WaitFor("b1", e => e.Count == 3);
         long position = bob[^1].Seq;
 
-        // Bob's connection goes, his grace period runs out, and he is removed while alice keeps the room active.
-        // The fake gateway renews no lease, so alice's commands are what keeps it alive meanwhile.
+        // Bob's connection goes, his grace period runs out, and he is removed while alice keeps the room.
         await gateway.Detach(room, "b1");
-        DateTime deadline = DateTime.UtcNow.AddSeconds(10);
-        while (!gateway.For("a1").Any(x => x.Type == Wire.Types.Presence && x.Data.GetProperty("status").GetString() == "left"))
-        {
-            Assert.True(DateTime.UtcNow < deadline, "Bob was not removed in time.");
-            await gateway.Command(room, "alice", "a1", "members");
-            await Task.Delay(50);
-        }
+        await gateway.WaitFor("a1", e => e.Any(x => x.Type == Wire.Types.Presence && x.Data.GetProperty("status").GetString() == "left"));
 
         await Say(gateway, room, "four");
 

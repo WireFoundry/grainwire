@@ -619,6 +619,12 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IRoomEventGrain, II
     /// <param name="action">The work to run. It may change <see cref="State"/> and send events.</param>
     /// <returns>A task that completes once the operation has committed.</returns>
     /// <exception cref="RoomNotCommittedException">The change could not be saved and was rolled back.</exception>
+    /// <remarks>
+    /// What <paramref name="action"/> throws comes out of this method, and a <see cref="RoomRejectedException"/>, a
+    /// <see cref="RoomUnknownCommandException"/> or a <see cref="RoomNotCommittedException"/> reaches the caller of your
+    /// grain method as what it is, also in another process. A command handler that calls the method and lets a rejection
+    /// through rejects its own command with the same reason.
+    /// </remarks>
     protected async Task ExecuteAsync(Func<Task> action)
     {
         // Already inside an operation (called from a handler or hook): the action simply becomes part of it and is
@@ -1687,9 +1693,10 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IRoomEventGrain, II
             {
                 // No copy to go back to. A rejection (or an unknown command, which is one) is trusted to have changed
                 // nothing (that is the RollbackMode.None contract), except the rejection of a payload that could not
-                // be read: the handler may have changed the state before it read the payload. And except one that the
-                // step around the command made after the room's own code had run, or made of another failure of that
-                // code: the state is then whatever that code left.
+                // be read: the handler may have changed the state before it read the payload. And except one that
+                // the room's code did not make, such as one of another room whose grain method it called. And except one that the step around the command made
+                // after the room's own code had run, or made of another failure of that code: the state is then
+                // whatever that code left.
                 // Anything else may have left the state half-changed, so go back to what was last saved.
                 if (_storage is not null)
                 {
@@ -1702,6 +1709,12 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IRoomEventGrain, II
                 {
                     // A client can send such a payload whenever it likes, so it is no Error.
                     LogUnreadablePayload(LogLevel.Warning, unreadable, what: null);
+                }
+                else if (ex is RoomRejectedException { MadeHere: false } or RoomUnknownCommandException { MadeHere: false })
+                {
+                    _log.LogWarning(
+                        "Room {RoomType}/{Room} uses RollbackMode.None and let through a rejection that its own code did not make, such as one of a grain it called: its state may be inconsistent. Catch it, and reject before changing the state.",
+                        RoomType, LogIds.Room(LogAddress));
                 }
                 else if (ex is RoomRejectedException or RoomUnknownCommandException)
                 {

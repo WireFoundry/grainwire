@@ -473,22 +473,21 @@ public sealed class ClientProtocolTests : IAsyncLifetime
     [Fact]
     public async Task A_request_that_never_gets_a_reply_ends_as_unknown_not_as_rejected()
     {
-        GrainWireClient client = await Connect(options =>
-        {
-            options.RetryInterval = TimeSpan.FromMilliseconds(150);
-            options.RequestTimeout = TimeSpan.FromMilliseconds(700);
-        });
+        GrainWireClient client = await Connect(options => options.RetryInterval = TimeSpan.FromMilliseconds(150));
         Room<Counter> room = await Join(client);
 
+        // Only now: the join is to succeed, however slow the machine is.
+        client.Options.RequestTimeout = TimeSpan.FromMilliseconds(700);
         Task<int> adding = room.RequestAsync<int>("add", new { Amount = 5 });
         Published sent = await _gateway.Next("cmd/add");
         OutcomeUnknownException unknown = await Assert.ThrowsAsync<OutcomeUnknownException>(() => adding.WaitAsync(s_patience));
         Assert.Equal(sent.CommandId, unknown.CommandId);
         Assert.False(room.IsClosed);
 
-        // A timeout of its own, shorter than the client's.
+        // A timeout of its own. The client's would not end the request before the test gives up.
+        client.Options.RequestTimeout = TimeSpan.FromMinutes(5);
         Task quick = room.RequestAsync("add", timeout: TimeSpan.FromMilliseconds(200));
-        await Assert.ThrowsAsync<OutcomeUnknownException>(() => quick.WaitAsync(TimeSpan.FromMilliseconds(600)));
+        await Assert.ThrowsAsync<OutcomeUnknownException>(() => quick.WaitAsync(s_patience));
     }
 
     [Fact]
@@ -948,9 +947,12 @@ public sealed class ClientProtocolTests : IAsyncLifetime
         await Assert.ThrowsAsync<OutcomeUnknownException>(() => lost.WaitAsync(s_patience));
         await _gateway.Next("sys/leave");
 
+        // This join is to succeed, however slow the machine is. A copy of the leave that was sent before it has arrived
+        // before it as well, so the leaves are counted once the join is there.
+        client.Options.RequestTimeout = s_patience;
         Task<Room<Counter>> joining = client.JoinAsync<Counter>("counter", "r1");
-        int leaves = Sent("/sys/leave");
         await Until(() => _gateway.All()[^1].Topic.EndsWith("/sys/join", StringComparison.Ordinal), "the new join");
+        int leaves = Sent("/sys/leave");
         await _gateway.Snapshot(client.ClientId, at: 0, value: 0);
         await _gateway.Reply(client.ClientId, _gateway.All()[^1].CommandId, code: "joined");
         await joining.WaitAsync(s_patience);
@@ -1074,13 +1076,16 @@ public sealed class ClientProtocolTests : IAsyncLifetime
     [Fact]
     public async Task A_rejoin_that_gets_no_reply_at_all_is_tried_again()
     {
-        GrainWireClient client = await Connect(options => options.RequestTimeout = TimeSpan.FromSeconds(1));
+        GrainWireClient client = await Connect();
         Room<Counter> room = await Join(client);
         ConcurrentQueue<string> seen = Watch(room);
+        client.Options.RequestTimeout = TimeSpan.FromSeconds(1);
         await _gateway.Disconnect(client.ClientId);
 
-        // The first attempt is never answered. Once it has timed out, the room is joined with a new request.
+        // The first attempt is never answered. Once it has timed out, the room is joined with a new request, which is to
+        // succeed, however slow the machine is. The time of the first is fixed by now.
         Published first = await _gateway.Next("sys/join");
+        client.Options.RequestTimeout = s_patience;
         Published second = await _gateway.Next("sys/join");
         Assert.NotEqual(first.CommandId, second.CommandId);
         await _gateway.Snapshot(client.ClientId, at: 2, value: 2);
@@ -1146,23 +1151,26 @@ public sealed class ClientProtocolTests : IAsyncLifetime
         Published leave = await _gateway.Next("sys/leave");
         Assert.Equal($$$"""{"cmd":"{{{leave.CommandId}}}"}""", leave.Body.GetRawText());
 
-        // Accepted by the server and the snapshot arrives, but the reply is lost.
+        // Accepted by the server, but the snapshot never comes. This is before the join that gets one: a snapshot names no
+        // join, so one that comes late would be taken for this join's.
         Task<Room<Counter>> second = client.JoinAsync<Counter>("counter", "r1");
         Published secondJoin = await _gateway.Next("sys/join");
         Assert.NotEqual(join.CommandId, secondJoin.CommandId);
-        await _gateway.Snapshot(client.ClientId, at: 0, value: 0);
+        await _gateway.Reply(client.ClientId, secondJoin.CommandId, code: "joined");
         await Assert.ThrowsAsync<OutcomeUnknownException>(() => second.WaitAsync(s_patience));
         await _gateway.Next("sys/leave");
 
-        // Accepted by the server, but the snapshot never comes.
+        // Accepted by the server and the snapshot arrives, but the reply is lost.
         Task<Room<Counter>> third = client.JoinAsync<Counter>("counter", "r1");
-        Published thirdJoin = await _gateway.Next("sys/join");
-        await _gateway.Reply(client.ClientId, thirdJoin.CommandId, code: "joined");
+        await _gateway.Next("sys/join");
+        await _gateway.Snapshot(client.ClientId, at: 0, value: 0);
         await Assert.ThrowsAsync<OutcomeUnknownException>(() => third.WaitAsync(s_patience));
         await _gateway.Next("sys/leave");
 
-        // The client stays connected and holds no room: the next join starts from nothing.
+        // The client stays connected and holds no room: the next join starts from nothing. That one is to succeed, so it
+        // gets the time the joins above must not have: a pause of the test process would make its outcome unknown too.
         Assert.Equal(ConnectionState.Connected, client.State);
+        client.Options.RequestTimeout = s_patience;
         Room<Counter> room = await Join(client, at: 3, value: 3);
         Assert.Equal(3, room.View!.Value);
     }
@@ -1401,12 +1409,13 @@ public sealed class ClientProtocolTests : IAsyncLifetime
         Room<Counter> room = await Join(client);
         ConcurrentQueue<(bool Snapshot, long Position)> seen = new();
         ConcurrentQueue<int> waiting = new();
+        using SemaphoreSlim turns = new(0);
         room.OnSnapshot((view, _) => seen.Enqueue((true, view!.Value)));
         room.On<Counter>("changed", (_, meta) =>
         {
             waiting.Enqueue(client.Callbacks.Count);
             seen.Enqueue((false, meta.Seq));
-            Thread.Sleep(30);
+            turns.Wait(s_patience);
         });
 
         // The "server": it answers every sync with a snapshot of where the room is, and then "resynced".
@@ -1421,16 +1430,25 @@ public sealed class ClientProtocolTests : IAsyncLifetime
             }
         }
 
-        // The room produces events about three times as fast as the handler takes them, for more than a second.
+        // The room produces three events for each one the handler takes, however fast the machine is, for more than a
+        // second.
         for (int seq = 1; seq <= Total; seq++)
         {
             await _gateway.Event(client.ClientId, seq, value: seq);
+            if (seq % 3 == 0)
+            {
+                turns.Release();
+            }
+
             waiting.Enqueue(client.Callbacks.Count);
             await AnswerSyncs(seq);
             await Task.Delay(10);
         }
 
-        // Then the room goes quiet, and the app ends up where the room is.
+        // The client has fallen behind, at the latest once it has all of them, and asks where the room is. Then the room
+        // goes quiet, the handler takes as many as it likes, and the app ends up where the room is.
+        await Until(() => Sent("/sys/sync") > 0, "the client to fall behind");
+        turns.Release(Total);
         DateTime deadline = DateTime.UtcNow + s_patience;
         while (seen.LastOrDefault().Position != Total)
         {

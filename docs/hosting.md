@@ -163,7 +163,7 @@ the subscriptions end, so an endless response would hold up the stop until the h
 
 ## Upgrading from 0.1.0-preview.1
 
-Silos and gateways of 0.1.0-preview.1 and of 0.1.0-preview.2 can run in one cluster while you replace them one by one: members,
+Silos and gateways of 0.1.0-preview.1 and of a later version can run in one cluster while you replace them one by one: members,
 commands and saved rooms work in both directions.
 
 [Events for server code](rooms.md#events-for-server-code) are the exception, since the older version does not know them. **Upgrade
@@ -176,6 +176,16 @@ every silo before the first process that subscribes.** Until then:
 - A subscription whose room moves to an older silo ends as `Interrupted`, at the latest once the room's `LeaseTimeout` has passed.
 - A call that a process makes right after it has tried to subscribe can wait until its next call: Orleans leaves what follows a
   message it cannot read until more arrives on that connection.
+
+### Exceptions of a room's own grain methods
+
+From 0.1.0-preview.3 on, the caller of a [grain method of your own](rooms.md#calling-the-room-from-elsewhere) gets the exception
+the room threw, also in another process. While silos of an older version are in the cluster:
+
+- A caller on an older silo gets a rejection or an unknown command of a room on a new one as Orleans'
+  `UnavailableExceptionFallbackException`, with the message. An older room with `RollbackMode.None` would otherwise trust that
+  the rejection of another room has changed nothing in its own state. The other exceptions arrive as what they are.
+- A room on an older silo still sends `CodecNotFoundException`, and so does an older silo that passes the exception on.
 
 ## Saving rooms
 

@@ -1,4 +1,5 @@
-﻿using DeliverySample.Server;
+﻿using DeliverySample.Contracts;
+using DeliverySample.Server;
 using GrainWire.Internal;
 using GrainWire.Tests.Support;
 using Microsoft.AspNetCore.Builder;
@@ -6,13 +7,15 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace GrainWire.Tests;
 
 /// <summary>
 /// Runs the delivery sample's server in this process, on fresh ports, in Development (where the tills' endpoints are
-/// mapped) and without the simulated city, so that every step in a test is the test's own. The times are short: the
-/// shop has two seconds to answer, a courier one, and a phone may be gone for one.
+/// mapped) and without the simulated city, so that every step in a test is the test's own. A phone may be gone for a
+/// second only. What a test has to do in time (<see cref="GiveTime"/>) has more time than any test takes, so that a pause
+/// of the test process changes nothing; a test about a time that runs out shortens it in <see cref="Options"/>.
 /// </summary>
 public class DeliveryServerFixture : IAsyncLifetime
 {
@@ -27,6 +30,27 @@ public class DeliveryServerFixture : IAsyncLifetime
 
     /// <summary>Sends commands to the server's rooms as its own code does.</summary>
     public IRoomCommands Rooms => _rooms!;
+
+    /// <summary>
+    /// The settings the server's rooms read each time they set a deadline. A test may change them, and calls
+    /// <see cref="GiveTime"/> once it is done.
+    /// </summary>
+    public DeliveryOptions Options => _app!.Services.GetRequiredService<IOptions<DeliveryOptions>>().Value;
+
+    /// <summary>Gives a shop, a courier and an order without a courier as much time as they have by default.</summary>
+    public void GiveTime()
+    {
+        DeliveryOptions defaults = new();
+        Options.ShopSeconds = defaults.ShopSeconds;
+        Options.OfferSeconds = defaults.OfferSeconds;
+        Options.NoCourierSeconds = defaults.NoCourierSeconds;
+    }
+
+    /// <summary>
+    /// Gives the courier who is offered a job next this long to take it. The ones after that have the usual time again,
+    /// from before the first one hears of the job, so it does not matter when the test goes on.
+    /// </summary>
+    public void ShortenNextOffer(TimeSpan time) => Options.OfferSeconds = time.TotalSeconds;
 
     /// <summary>Loses the server's next command with this name on its way to the room, once.</summary>
     public void LoseNext(string command) => _rooms!.LoseNext(command);
@@ -49,10 +73,7 @@ public class DeliveryServerFixture : IAsyncLifetime
                 ["Orleans:SiloPort"] = Ports.Next().ToString(),
                 ["Orleans:GatewayPort"] = Ports.Next().ToString(),
                 ["Delivery:Simulate"] = "false",
-                ["Delivery:ShopSeconds"] = "2",
-                ["Delivery:OfferSeconds"] = "1",
                 ["Delivery:RetrySeconds"] = "0.2",
-                ["Delivery:NoCourierSeconds"] = "6",
                 ["Delivery:GraceSeconds"] = "1",
 
                 // A kitchen that promises one minute has a second, and two more when it is late.
@@ -102,6 +123,7 @@ public class DeliveryServerFixture : IAsyncLifetime
     private sealed class LosingRoomCommands(IServiceProvider services) : IRoomCommands
     {
         private readonly RoomCommands _inner = ActivatorUtilities.CreateInstance<RoomCommands>(services);
+        private readonly DeliveryOptions _options = services.GetRequiredService<IOptions<DeliveryOptions>>().Value;
         private string? _next;
 
         public bool HasLost => Volatile.Read(ref _next) is null;
@@ -122,8 +144,16 @@ public class DeliveryServerFixture : IAsyncLifetime
             }
         }
 
-        public Task<UserNoticeOutcome> SendToUserAsync(PlayerId player, string name, object? data = null, bool keep = false, CancellationToken cancellationToken = default) =>
-            _inner.SendToUserAsync(player, name, data, keep, cancellationToken);
+        public Task<UserNoticeOutcome> SendToUserAsync(PlayerId player, string name, object? data = null, bool keep = false, CancellationToken cancellationToken = default)
+        {
+            if (name == Notices.JobOffered)
+            {
+                // The order has set this offer's deadline, and sets no other before this returns.
+                _options.OfferSeconds = new DeliveryOptions().OfferSeconds;
+            }
+
+            return _inner.SendToUserAsync(player, name, data, keep, cancellationToken);
+        }
 
         public void PostToUser(PlayerId player, string name, object? data = null, bool keep = false) => _inner.PostToUser(player, name, data, keep);
 

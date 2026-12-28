@@ -297,15 +297,16 @@ public class ClientIntegrationTests(ClientServerFixture server) : IClassFixture<
     [Fact]
     public async Task C09_Reports_an_unknown_outcome_not_a_rejection_when_no_reply_ever_arrives()
     {
-        GrainWireClient alice = await Open("alice", options =>
-        {
-            options.RetryInterval = TimeSpan.FromMilliseconds(200);
-            options.RequestTimeout = TimeSpan.FromSeconds(1);
-        });
+        GrainWireClient alice = await Open("alice", options => options.RetryInterval = TimeSpan.FromMilliseconds(200));
         Room<CounterView> room = await alice.JoinAsync<CounterView>("counter", NewId(), new JoinOptions { Create = true });
+
+        // Only the request without a reply has a short time. The join and the last request are to succeed.
+        TimeSpan patience = alice.Options.RequestTimeout;
+        alice.Options.RequestTimeout = TimeSpan.FromSeconds(1);
         server.Drop(alice.ClientId, "$reply", 1000);
         await Assert.ThrowsAsync<OutcomeUnknownException>(() => room.RequestAsync("add", new { Amount = 5 }));
         server.Drop(alice.ClientId, "$reply", 0);
+        alice.Options.RequestTimeout = patience;
         Assert.Equal(5, await room.RequestAsync<int>("add", new { Amount = 0 })); // it was applied, exactly once
     }
 

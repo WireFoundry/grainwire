@@ -169,6 +169,9 @@ Event names may not be empty or start with `$`.
 | `RoomUnknownCommandException` | What `UnknownCommand` and the default `OnCommand` throw. The client gets `unknown-command`. |
 | `RoomNotCommittedException` | Thrown by `ExecuteAsync` when the change could not be saved and was undone. |
 
+They cross a grain call: a caller of your own grain method in another process gets them as they are. See
+[Calling the room from elsewhere](rooms.md#calling-the-room-from-elsewhere).
+
 Any other exception from a handler undoes the command, and the client gets the code `handler-error`.
 
 ### Setup and options
