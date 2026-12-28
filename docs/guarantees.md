@@ -65,9 +65,19 @@ a handler marks: those the app does see, each one, for as long as the room keeps
   cannot know, it reports `OutcomeUnknownError`, with the refusal as its cause.
 - **Commands name the room they are meant for.** A command queued for a room that was since
   closed and re-created under the same id is refused (`stale-room`). That ends only the room it was
-  meant for: a client that is in the new one by then stays in it.
-- **A limit that passes ends no room.** When a client with many rooms reconnects and the gateway
-  refuses some of its joins for their rate, the client joins those rooms again a little later.
+  meant for: a client that has joined the new one by then stays in it. This also holds before the
+  first snapshot of the new room has come. Until then the app still sees the old room, so a command
+  it sends is meant for that one, and is refused in the same way. When that snapshot is lost, the
+  client asks for it about a quarter of a second later, and again every 2 seconds until it is there.
+- **A limit fails only what certainly did not happen.** `rate-limited` and `too-many-requests` say that the
+  gateway did nothing with one request. A command or a first join that the client sent once fails with
+  them at once: nothing changed, and the app can try again a little later. When the client had sent it
+  before, an earlier copy may have arrived, so the client keeps trying by itself with the same command
+  id, until there is an outcome or the time is up (`OutcomeUnknownError`). The app need not send it again
+  meanwhile. The exception is a command of which the room has refused another copy: the rule for refusals
+  above holds for it.
+- **A limit ends no room.** When a client with many rooms reconnects and the gateway refuses some of its
+  joins for their rate, the client joins those rooms again a little later.
 
 ## Events for server code
 

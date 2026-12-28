@@ -997,7 +997,7 @@ export class GrainWireClient {
     }
 
     // Nothing was done with this copy. An earlier one may have arrived, so this is no answer to the request: the retry
-    // timer sends it again until its time is up.
+    // timer sends it again, unless another copy was refused.
     if (isPassingLimit(reply) && (pending.copies > 0 || pending.refusal)) {
       this.settleIfRefused(pending);
       return;
@@ -1011,16 +1011,20 @@ export class GrainWireClient {
     // Another copy may be running still, a save that takes longer than the retry interval say, and only a command that
     // succeeded is remembered: the refusal of one copy says nothing of the others.
     pending.refusal = reply;
-    if (pending.awaited === 0) pending.giveUpAt = Date.now() + lateReplyWaitMs;
     this.settleIfRefused(pending);
 
     // Last, because it calls handlers of the app, which can throw. What awaits the request still goes on after them.
     pending.refused(reply);
   }
 
-  /** Ends a command once every copy of it has been refused: only then is it certain that nothing changed. */
+  /**
+   * Ends a command once every copy of it has been refused: only then is it certain that nothing changed. One that only
+   * waits for copies of earlier connections is given up soon.
+   */
   private settleIfRefused(pending: Pending): void {
-    if (pending.refusal && pending.copies <= 0) this.settle(pending, pending.refusal, undefined);
+    if (!pending.refusal) return;
+    if (pending.copies <= 0) this.settle(pending, pending.refusal, undefined);
+    else if (pending.awaited === 0) pending.giveUpAt = Date.now() + lateReplyWaitMs;
   }
 
   /** Stops waiting for a request that may have reached the server. */

@@ -3,6 +3,7 @@ package grainwire
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -181,6 +182,30 @@ func Test_C44_a_reply_passed_on_before_the_command_is_sent_again_does_not_count_
 		check(g, "one of the two copies on this connection has no reply yet", !adding.isOver())
 		g.reply(third, okReply("5"))
 		equal(g, "result", adding.succeeded(g), 5)
+	})
+}
+
+func Test_C44_a_command_has_the_same_outcome_whichever_of_a_refusal_and_a_limit_comes_first(t *testing.T) {
+	var orders []string
+	for _, code := range append([]string{"not-joined"}, limitCodes...) {
+		orders = append(orders, "not-committed, "+code, code+", not-committed")
+	}
+	forEach(t, orders, func(g *scriptedGateway, answers string) {
+		_, room := g.joined(Options{})
+		adding := g.requesting(room, "add", nil)
+		g.untilSent("cmd/add", 1)
+		g.reconnected(acceptance{})
+		g.deliver(snapshotOf("e1", 0, 0))
+		g.reply(g.untilSent("sys/join", 2), joinedReply)
+		third := g.untilSent("cmd/add", 3)
+		for answer := range strings.SplitSeq(answers, ", ") {
+			g.reply(third, refusalReply(answer))
+		}
+		g.wait(2900 * time.Millisecond)
+		check(g, "the command waits", !adding.isOver())
+		g.wait(200 * time.Millisecond)
+		equal(g, "refusal", unknownAfter(g, adding, third), "not-committed")
+		equal(g, "copies", len(g.sent("cmd/add")), 3)
 	})
 }
 

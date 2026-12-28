@@ -1131,7 +1131,7 @@ public sealed class GrainWireClient : IAsyncDisposable
         else if (IsPassingLimit(reply) && (pending.Copies > 0 || pending.Refusal is not null))
         {
             // Nothing was done with this copy. An earlier one may have arrived, so this is no answer to the request: the
-            // retry timer sends it again until its time is up.
+            // retry timer sends it again, unless another copy was refused.
             SettleIfRefusedLocked(pending);
         }
         else if (pending.Refused is null)
@@ -1145,19 +1145,27 @@ public sealed class GrainWireClient : IAsyncDisposable
             pending.Refusal = reply;
             pending.Refused(reply);
             SettleIfRefusedLocked(pending);
-            if (pending.Awaited == 0)
-            {
-                pending.GiveUpAt = Now + (long)s_lateReplyWait.TotalMilliseconds;
-            }
         }
     }
 
-    /// <summary>Ends a command once every copy of it has been refused: only then is it certain that nothing changed.</summary>
+    /// <summary>
+    /// Ends a command once every copy of it has been refused: only then is it certain that nothing changed. One that only
+    /// waits for copies of earlier connections is given up soon.
+    /// </summary>
     private void SettleIfRefusedLocked(PendingRequest pending)
     {
-        if (pending.Refusal is not null && pending.Copies <= 0)
+        if (pending.Refusal is null)
+        {
+            return;
+        }
+
+        if (pending.Copies <= 0)
         {
             SettleLocked(pending, pending.Refusal, null);
+        }
+        else if (pending.Awaited == 0)
+        {
+            pending.GiveUpAt = Now + (long)s_lateReplyWait.TotalMilliseconds;
         }
     }
 

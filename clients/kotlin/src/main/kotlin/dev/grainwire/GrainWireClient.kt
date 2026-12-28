@@ -897,7 +897,7 @@ public class GrainWireClient internal constructor(
                 room.notJoined()
             }
             // Nothing was done with this copy. An earlier one may have arrived, so this is no answer to the request: it is
-            // sent again until its time is up.
+            // sent again, unless another copy was refused.
             reply.isPassingLimit && (request.copies > 0 || request.refusal != null) -> {
                 finishIfRefused(request)
                 sendAgainLater(request)
@@ -909,11 +909,6 @@ public class GrainWireClient internal constructor(
                 request.refusal = reply
                 refused(reply)
                 finishIfRefused(request)
-                if (request.awaited == 0) {
-                    val moment = clock.now() + LATE_REPLY_WAIT
-                    request.giveUpAt = moment
-                    wakeBy(moment)
-                }
             }
         }
     }
@@ -921,10 +916,19 @@ public class GrainWireClient internal constructor(
     /** Sets the timer, which leaves out what is held (see [PendingRequest.isHeld]): this may be so no longer. */
     private fun sendAgainLater(request: PendingRequest) = wakeBy(request.lastSentAt + settings.retryInterval)
 
-    /** Ends a command once every copy of it has been refused: only then is it certain that nothing changed. */
+    /**
+     * Ends a command once every copy of it has been refused: only then is it certain that nothing changed. One that only
+     * waits for copies of earlier connections is given up soon.
+     */
     private fun finishIfRefused(request: PendingRequest) {
-        val refusal = request.refusal
-        if (refusal != null && request.copies <= 0) finish(request, refusal)
+        val refusal = request.refusal ?: return
+        if (request.copies <= 0) {
+            finish(request, refusal)
+        } else if (request.awaited == 0) {
+            val moment = clock.now() + LATE_REPLY_WAIT
+            request.giveUpAt = moment
+            wakeBy(moment)
+        }
     }
 
     private fun finish(request: PendingRequest, reply: ReplyMessage) {

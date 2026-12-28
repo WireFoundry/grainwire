@@ -76,6 +76,8 @@ pub(crate) struct OrderingEngine {
     refused: Option<Arc<SnapshotMessage>>,
 
     waiting_since: Option<Duration>,
+    /// The incarnation the server said the client is in now, while no snapshot of it has arrived.
+    expected: Option<String>,
     last_sync_at: Option<Duration>,
     last_activity_at: Duration,
 
@@ -100,6 +102,7 @@ impl OrderingEngine {
             buffered_bytes: 0,
             refused: None,
             waiting_since: None,
+            expected: None,
             last_sync_at: None,
             last_activity_at: now,
             history: 0,
@@ -156,7 +159,12 @@ impl OrderingEngine {
     /// server says the client is in now, or empty when it named none: a client that follows another one has no baseline of it
     /// yet.
     pub(crate) fn expect_baseline(&mut self, now: Duration, ri: &str) {
-        if self.incarnation().is_none_or(|current| !ri.is_empty() && current != ri) {
+        if !ri.is_empty() {
+            self.expected = (self.incarnation() != Some(ri)).then(|| ri.to_owned());
+        }
+        if self.is_ready() {
+            self.update_waiting(now);
+        } else {
             self.wait(now);
         }
     }
@@ -218,6 +226,7 @@ impl OrderingEngine {
     /// It returns what to apply: nothing, unless a snapshot was held back for the answer to this sync and can be applied now.
     pub(crate) fn confirm_in_sync(&mut self, now: Duration) -> Vec<Action> {
         self.last_activity_at = now;
+        self.expected = None;
 
         // Anything held from another epoch or incarnation is stale, because the server just confirmed which stream is
         // current. Keeping it would make the client ask for a sync again and again. Later events of this stream were sent
@@ -253,11 +262,9 @@ impl OrderingEngine {
         // That a refused snapshot arrived after the sync was sent does not make it the answer: the answer can be lost, and a
         // late snapshot of the stream that really is over can arrive in its place. So it has to be the snapshot the reply
         // names, and a reply that names none (an older server) overrides nothing. Only the last snapshot to arrive is kept.
+        self.expect_baseline(now, &current.ri);
         let is_the_answer = |refused: &mut Arc<SnapshotMessage>| refused.stream == *current && Some(refused.at) == at;
-        let Some(refused) = self.refused.take_if(is_the_answer) else {
-            self.expect_baseline(now, &current.ri);
-            return Vec::new();
-        };
+        let Some(refused) = self.refused.take_if(is_the_answer) else { return Vec::new() };
         if self.could_hide_kept_events(&refused) {
             // The sync named no place, since the client has seen no kept event. The next one does, and `tick` sends it.
             self.held = Some(refused);
@@ -327,6 +334,7 @@ impl OrderingEngine {
         }
         self.retired.retain(|stream| *stream != snapshot.stream);
         self.refused = None;
+        self.expected.take_if(|ri| *ri == snapshot.stream.ri);
         self.position = snapshot.at;
         self.drop_stale();
 
@@ -388,7 +396,7 @@ impl OrderingEngine {
     }
 
     fn update_waiting(&mut self, now: Duration) {
-        if self.buffer.is_empty() {
+        if self.buffer.is_empty() && self.expected.is_none() {
             self.waiting_since = None;
         } else {
             self.wait(now);

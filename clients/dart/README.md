@@ -49,6 +49,10 @@ It needs Dart 3.14 or later (Flutter 3.50 or later).
 - **Safe retries.** A request without a reply is re-sent with the same command id, so it never runs twice. If no reply
   arrives in time you get `OutcomeUnknownException`, never a false "rejected". The same when one copy was refused and
   another may have run, or may run yet: you get the refusal itself only once every copy was refused.
+- **Limits and rooms created again.** `rate-limited` and `too-many-requests` fail a command or a join that was sent once.
+  One of which an earlier copy may have arrived is sent again until its time is up. A command for a room that was since
+  closed and created again fails with `stale-room` and leaves the new room open, also before its first snapshot has come;
+  when that one is lost, the client soon asks for it. See [Guarantees](https://github.com/WireFoundry/grainwire/blob/main/docs/guarantees.md#commands).
 - **Reconnecting.** With back-off; rooms are re-joined and requests in flight are re-sent.
 - **The life of a phone app.** `pause()` and `resume()` close and reopen the connection around the time the app is in
   the background. See [Phones](#phones).

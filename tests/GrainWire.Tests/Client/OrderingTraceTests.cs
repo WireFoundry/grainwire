@@ -16,7 +16,7 @@ public class OrderingTraceTests
     private static readonly string s_directory = Path.Combine(AppContext.BaseDirectory, "golden", "ordering");
 
     [Theory]
-    [InlineData("stream.json", 25)]
+    [InlineData("stream.json", 27)]
     [InlineData("history.json", 15)]
     [InlineData("handler-queue.json", 7)]
     [InlineData("random.json", 300)]

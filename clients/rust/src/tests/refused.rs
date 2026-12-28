@@ -194,6 +194,30 @@ async fn c44_a_reply_passed_on_before_the_command_is_sent_again_does_not_count_f
 }
 
 #[tokio::test(start_paused = true)]
+async fn c44_a_command_has_the_same_outcome_whichever_of_a_refusal_and_a_limit_comes_first() {
+    for code in ["not-joined"].into_iter().chain(LIMITS) {
+        for answers in [["not-committed", code], [code, "not-committed"]] {
+            let g = Gateway::new();
+            let (_client, room, _updates) = g.joined(Options::new(), &first()).await;
+            let adding = requesting(&room, "add").await;
+            g.until_sent("cmd/add", 1).await;
+            g.reconnected(Acceptance::default()).await;
+            g.deliver(&first()).await;
+            g.reply(&g.until_sent("sys/join", 2).await, JOINED).await;
+            let third = g.until_sent("cmd/add", 3).await;
+            for answer in answers {
+                g.reply(&third, &refusal(answer)).await;
+            }
+            g.wait(2900).await;
+            assert!(!adding.is_over(), "{answers:?}");
+            g.wait(200).await;
+            assert_unknown(adding, &third, "not-committed");
+            assert_eq!(g.sent("cmd/add").len(), 3, "{answers:?}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_command_is_sent_again_on_the_next_connection_after_one_of_its_copies_was_refused() {
     let g = Gateway::new();
     let (_client, room, _updates) = g.joined(Options::new(), &first()).await;

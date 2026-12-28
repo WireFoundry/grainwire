@@ -159,6 +159,27 @@ struct RefusedTests {
         }
     }
 
+    @Test(arguments: ["not-joined"] + limits, [true, false])
+    func `C44 a command has the same outcome whichever of a refusal and a limit comes first`(
+        code: String, isRefusedFirst: Bool
+    ) throws {
+        try scripted { gateway in
+            let room = try gateway.join(try gateway.connected())
+            let adding = gateway.start { try await room.request("add", json: nil) }
+            _ = try gateway.untilSent("cmd/add", 1)
+            try joinedAgain(gateway)
+            let third = try gateway.untilSent("cmd/add", 3)
+            for answer in isRefusedFirst ? ["not-committed", code] : [code, "not-committed"] {
+                gateway.reply(third, refusal(answer))
+            }
+            gateway.pass(2900)
+            #expect(adding.isPending)
+            gateway.pass(200)
+            #expect(adding.failure == unknown(third, after: "not-committed"))
+            #expect(gateway.sent("cmd/add").count == 3)
+        }
+    }
+
     @Test
     func `a command is sent again on the next connection after one of its copies was refused`() throws {
         try scripted { gateway in

@@ -1244,6 +1244,27 @@ async def test_C44_a_reply_passed_on_before_the_command_is_sent_again_does_not_c
     assert adding.result() == 5
 
 
+@pytest.mark.parametrize("is_refused_first", [True, False], ids=["the refusal first", "the refusal last"])
+@pytest.mark.parametrize("code", ["not-joined", "rate-limited", "too-many-requests"])
+async def test_C44_a_command_has_the_same_outcome_whichever_of_a_refusal_and_a_limit_comes_first(
+    gateway: ScriptedGateway, code: str, is_refused_first: bool
+) -> None:
+    _, room = await gateway.joined()
+    adding = await gateway.start(room.request("add"))
+    await gateway.until_sent("cmd/add", 1)
+    await gateway.reconnected()
+    await gateway.deliver(snapshot())
+    await gateway.reply(await gateway.until_sent("sys/join", 2), JOINED)
+    third = await gateway.until_sent("cmd/add", 3)
+    for answer in ("not-committed", code) if is_refused_first else (code, "not-committed"):
+        await gateway.reply(third, refusal(answer))
+    await gateway.wait(2900)
+    assert not adding.done()
+    await gateway.wait(200)
+    assert unknown_after(adding, third) == "not-committed"
+    assert len(gateway.sent("cmd/add")) == 3
+
+
 async def test_a_command_is_sent_again_on_the_next_connection_after_one_of_its_copies_was_refused(
     gateway: ScriptedGateway,
 ) -> None:

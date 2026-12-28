@@ -26,6 +26,9 @@ public sealed class OrderingEngine
     private long _position;
     private bool _hasBaseline;
     private long? _waitingSince;
+
+    // The incarnation the server said the client is in now, while no snapshot of it has arrived.
+    private string? _expected;
     private long? _lastSyncAt;
     private long _lastActivityAt;
 
@@ -87,7 +90,16 @@ public sealed class OrderingEngine
     /// <param name="now">The current time.</param>
     public void ExpectBaseline(string? incarnation, long now)
     {
-        if (!_hasBaseline || (incarnation is not null && incarnation != _incarnation))
+        if (incarnation is not null)
+        {
+            _expected = incarnation == _incarnation ? null : incarnation;
+        }
+
+        if (_hasBaseline)
+        {
+            UpdateWaiting(now);
+        }
+        else
         {
             _waitingSince ??= now;
         }
@@ -171,6 +183,7 @@ public sealed class OrderingEngine
     public IReadOnlyList<OrderingAction> ConfirmInSync(long now)
     {
         _lastActivityAt = now;
+        _expected = null;
 
         // Anything held from another epoch or incarnation is stale, because the server just confirmed which stream is
         // current. Keeping it would make the client ask for a sync again and again. Later events of this stream were sent
@@ -216,9 +229,9 @@ public sealed class OrderingEngine
         // and a late snapshot of the stream that really is over can arrive in its place. So it has to be the snapshot
         // the reply names, and a reply that names none (an older server) overrides nothing. Only the last snapshot to
         // arrive is kept.
+        ExpectBaseline(incarnation, now);
         if (_refused is not { } snapshot || snapshot.Incarnation != incarnation || snapshot.Epoch != epoch || snapshot.At != at)
         {
-            ExpectBaseline(incarnation, now);
             return [];
         }
 
@@ -318,6 +331,7 @@ public sealed class OrderingEngine
 
         _retired.Remove((snapshot.Incarnation, snapshot.Epoch));
         _refused = null;
+        _expected = snapshot.Incarnation == _expected ? null : _expected;
         _incarnation = snapshot.Incarnation;
         _epoch = snapshot.Epoch;
         _position = snapshot.At;
@@ -389,7 +403,7 @@ public sealed class OrderingEngine
 
     private void UpdateWaiting(long now)
     {
-        if (_buffer.Count == 0)
+        if (_buffer.Count == 0 && _expected is null)
         {
             _waitingSince = null;
         }

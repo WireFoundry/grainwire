@@ -290,7 +290,7 @@ actor ClientCore {
         }
 
         // Nothing was done with this copy. An earlier one may have arrived, so this is no answer to the request: it is sent
-        // again until its time is up.
+        // again, unless another copy was refused.
         if reply.isPassingLimit, request.copies > 0 || request.refusal != nil {
             finishIfRefused(request)
             return sendAgainLater(request)
@@ -302,11 +302,6 @@ actor ClientCore {
         request.refusal = reply
         refused(reply)
         finishIfRefused(request)
-        if request.awaited == 0 {
-            let moment = now + Self.lateReplyWait
-            request.giveUpAt = moment
-            wake(by: moment)
-        }
     }
 
     /// Sets the timer, which leaves out what is held (see `PendingRequest`): this may be so no longer.
@@ -314,9 +309,17 @@ actor ClientCore {
         wake(by: request.lastSentAt + settings.retryInterval)
     }
 
-    /// Ends a command once every copy of it has been refused: only then is it certain that nothing changed.
+    /// Ends a command once every copy of it has been refused: only then is it certain that nothing changed. One that only waits
+    /// for copies of earlier connections is given up soon.
     private func finishIfRefused(_ request: PendingRequest) {
-        if let refusal = request.refusal, request.copies <= 0 { finish(request, .success(refusal)) }
+        guard let refusal = request.refusal else { return }
+        if request.copies <= 0 {
+            finish(request, .success(refusal))
+        } else if request.awaited == 0 {
+            let moment = now + Self.lateReplyWait
+            request.giveUpAt = moment
+            wake(by: moment)
+        }
     }
 
     // MARK: - Time

@@ -638,6 +638,8 @@ In .NET all of them derive from `GrainWireClientException`.
 
 A request without a reply is sent again with the same command id, so it never runs twice. When one copy is refused and another
 may have run, or may run yet, the client waits for the other replies: you get the refusal only once every copy was refused.
+What `stale-room`, `rate-limited` and `too-many-requests` mean for a command or a join is in
+[Guarantees](guarantees.md#commands).
 
 The full list of codes is in [Wire protocol](protocol.md).
 

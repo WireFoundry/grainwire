@@ -831,7 +831,7 @@ final class GrainWireClient {
     }
 
     // Nothing was done with this copy. An earlier one may have arrived, so this is no answer to the request: it is sent
-    // again until its time is up.
+    // again, unless another copy was refused.
     if (reply.isPassingLimit && (pending.copies > 0 || pending.refusal != null)) {
       _finishIfRefused(pending);
       return _sendAgainLater(pending);
@@ -845,16 +845,21 @@ final class GrainWireClient {
     pending.refusal = reply;
     refused(reply);
     _finishIfRefused(pending);
-    if (pending.awaited == 0) _wakeBy(pending.giveUpAt = _clock() + _lateReplyWait);
   }
 
   /// Sets the timer, which leaves out what is held (see [_Pending.isHeld]): this may be so no longer.
   void _sendAgainLater(_Pending pending) => _wakeBy(pending.lastSentAt + _settings.retryInterval);
 
-  /// Ends a command once every copy of it has been refused: only then is it certain that nothing changed.
+  /// Ends a command once every copy of it has been refused: only then is it certain that nothing changed. One that only
+  /// waits for copies of earlier connections is given up soon.
   void _finishIfRefused(_Pending pending) {
     final refusal = pending.refusal;
-    if (refusal != null && pending.copies <= 0) _finish(pending, refusal);
+    if (refusal == null) return;
+    if (pending.copies <= 0) {
+      _finish(pending, refusal);
+    } else if (pending.awaited == 0) {
+      _wakeBy(pending.giveUpAt = _clock() + _lateReplyWait);
+    }
   }
 
   void _finish(_Pending pending, ReplyMessage reply) {

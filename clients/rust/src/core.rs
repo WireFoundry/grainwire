@@ -558,7 +558,7 @@ impl Core {
             self.not_joined(id);
         } else if reply.is_passing_limit() && (request.copies > 0 || request.refusal.is_some()) {
             // Nothing was done with this copy. An earlier one may have arrived, so this is no answer to the request: it is sent
-            // again until its time is up.
+            // again, unless another copy was refused.
             self.finish_if_refused(number);
             self.send_again_later(number);
         } else if let Purpose::Command(id, _) = request.purpose {
@@ -566,13 +566,8 @@ impl Core {
             // succeeded is remembered: the refusal of one copy says nothing of the others.
             let ri = request.ri.clone();
             self.end_if_gone(id, ri.as_deref(), &reply);
-            let give_up_at = self.now() + LATE_REPLY_WAIT;
             if let Some(request) = self.pending.get_mut(&number) {
                 request.refusal = Some(reply);
-                if request.awaited == 0 {
-                    request.give_up_at = Some(give_up_at);
-                    self.wake(give_up_at);
-                }
             }
             self.finish_if_refused(number);
         } else {
@@ -593,11 +588,17 @@ impl Core {
     }
 
     /// Ends a command once every copy of it has been refused: only then is it certain that nothing changed.
+    /// One that only waits for copies of earlier connections is given up soon.
     fn finish_if_refused(&mut self, number: u64) {
-        let is_refused = |request: &&mut PendingRequest| request.copies == 0;
-        let refusal = self.pending.get_mut(&number).filter(is_refused).and_then(|request| request.refusal.take());
-        if let Some(refusal) = refusal {
-            self.finish(number, Ok(refusal));
+        let give_up_at = self.now() + LATE_REPLY_WAIT;
+        let Some(request) = self.pending.get_mut(&number) else { return };
+        if request.copies == 0 {
+            if let Some(refusal) = request.refusal.take() {
+                self.finish(number, Ok(refusal));
+            }
+        } else if request.refusal.is_some() && request.awaited == 0 {
+            request.give_up_at = Some(give_up_at);
+            self.wake(give_up_at);
         }
     }
 

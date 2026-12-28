@@ -344,7 +344,7 @@ class ClientCore:
             room.not_joined()
         elif reply.status == "rejected" and reply.code in LIMITS and (request.copies > 0 or request.refusal):
             # A limit was hit, and nothing was done with this copy. An earlier one may have arrived, so this is no
-            # answer to the request: it is sent again until its time is up.
+            # answer to the request: it is sent again, unless another copy was refused.
             self._finish_if_refused(request)
             self._send_again_later(request)
         elif request.refused is None:
@@ -355,18 +355,21 @@ class ClientCore:
             request.refusal = reply
             request.refused(reply)
             self._finish_if_refused(request)
-            if request.awaited == 0:
-                request.give_up_at = self.now() + LATE_REPLY_WAIT
-                self.wake(request.give_up_at)
 
     def _send_again_later(self, request: PendingRequest) -> None:
         """The timer leaves out what is held (see ``PendingRequest.is_held``), and this may be so no longer."""
         self.wake(request.last_sent_at + self.settings.retry_interval)
 
     def _finish_if_refused(self, request: PendingRequest) -> None:
-        """Ends a command once every copy of it has been refused: only then is it certain that nothing changed."""
-        if request.refusal is not None and request.copies <= 0:
+        """Ends a command once every copy of it has been refused: only then is it certain that nothing changed. One that
+        only waits for copies of earlier connections is given up soon."""
+        if request.refusal is None:
+            return
+        if request.copies <= 0:
             self._finish(request, request.refusal)
+        elif request.awaited == 0:
+            request.give_up_at = self.now() + LATE_REPLY_WAIT
+            self.wake(request.give_up_at)
 
     # Time
 

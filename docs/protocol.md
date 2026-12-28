@@ -315,7 +315,10 @@ since. That holds from the reply on, also while the snapshot of the new room is 
   command, and stay in the room.
 - When the reply to a join or a sync names another incarnation than the one the client follows, and its
   snapshot has not arrived, publish `sys/sync` after the wait of rule 2, and again until the
-  snapshot is there, as after a first join. Do not leave it to the idle sync.
+  snapshot is there, as after a first join. Do not leave it to the idle sync. A late snapshot or event of
+  the room before can still arrive meanwhile. It changes nothing about this: stop asking only when a
+  snapshot of the incarnation the server named is there, or when a later reply to a join or a sync says
+  that the client is in the one it follows.
 
 **A limit that passes.** `rate-limited` and `too-many-requests` say that the gateway did nothing with a
 request, and nothing about the room. When a join of a room the client is a member of gets one, after a
@@ -411,12 +414,14 @@ or an event sent to them alone. That includes broadcasts kept before they joined
   - When the connection ends while you wait, send the command again on the next one, as any other command that
     has no outcome yet, and go by the replies there. The copies from before still count as ones that may have run.
   - With `not-joined`, `rate-limited` and `too-many-requests` the server did nothing with that copy. It counts
-    as one that was never sent. With `unavailable` the copy may have run, and the command is sent again.
+    as one that was never sent, whether its reply comes before the refusal of another copy or after it. With
+    `unavailable` the copy may have run, and the command is sent again.
   - What a refusal says about the room (`room-not-found`, `not-member`, `stale-room`) holds at once. The command
     still waits for its own outcome.
 - After `rate-limited` or `too-many-requests`, a request of which an earlier copy may have arrived is sent again,
-  after the retry interval, until its time is up: a join, whose first copy may have been accepted, as well as a command. One
-  that was sent once has failed, and changed nothing.
+  after the retry interval, until its time is up: a join, whose first copy may have been accepted, as well as
+  a command. Not so a command of which another copy was refused for another reason: the rules above hold for
+  it. A request that was sent once has failed, and changed nothing.
 - A join, a leave, a sync and a page of history take the first other refusal as their answer.
 
 ## 7. Guarantees

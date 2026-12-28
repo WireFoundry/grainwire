@@ -73,6 +73,8 @@ export class OrderingEngine {
   private buffer: HeldEvent[] = [];
   private bufferedBytes = 0;
   private waitingSince: number | undefined;
+  /** The incarnation the server said the client is in now, while no snapshot of it has arrived. */
+  private expected: string | undefined;
   private lastSyncAt = Number.NEGATIVE_INFINITY;
   private lastActivityAt: number;
   /**
@@ -105,7 +107,9 @@ export class OrderingEngine {
    * the server says the client is in now, if it named one: a client that follows another one has no baseline of it yet.
    */
   expectBaseline(now: number, ri?: string): void {
-    if (!this.hasBaseline || (ri !== undefined && ri !== this.ri)) this.waitingSince ??= now;
+    if (ri !== undefined) this.expected = ri === this.ri ? undefined : ri;
+    if (this.hasBaseline) this.updateWaiting(now);
+    else this.waitingSince ??= now;
   }
 
   receiveSnapshot(snapshot: SnapshotEnvelope, now: number): OrderingAction[] {
@@ -169,6 +173,7 @@ export class OrderingEngine {
    */
   confirmInSync(now: number): OrderingAction[] {
     this.lastActivityAt = now;
+    this.expected = undefined;
 
     // Anything held from another epoch or incarnation is stale, because the server just confirmed which stream is
     // current. Keeping it would make the client ask for a sync again and again. Later events of this stream were sent
@@ -201,11 +206,9 @@ export class OrderingEngine {
     // That a refused snapshot arrived after the sync was sent does not make it the answer: the answer can be lost, and
     // a late snapshot of the stream that really is over can arrive in its place. So it has to be the snapshot the reply
     // names, and a reply that names none (an older server) overrides nothing. Only the last snapshot to arrive is kept.
+    this.expectBaseline(now, sent.ri);
     const refused = this.refused;
-    if (!refused || refused.ri !== sent.ri || refused.se !== sent.se || refused.at !== sent.at) {
-      this.expectBaseline(now, sent.ri);
-      return [];
-    }
+    if (!refused || refused.ri !== sent.ri || refused.se !== sent.se || refused.at !== sent.at) return [];
 
     if (this.couldHideKeptEvents(refused)) {
       // The sync named no place, since the client has seen no kept event. The next one does, and tick sends it.
@@ -271,6 +274,7 @@ export class OrderingEngine {
 
     this.retired = this.retired.filter((left) => left.ri !== snapshot.ri || left.se !== snapshot.se);
     this.refused = undefined;
+    if (snapshot.ri === this.expected) this.expected = undefined;
     this.ri = snapshot.ri;
     this.se = snapshot.se;
     this.position = snapshot.at;
@@ -315,7 +319,7 @@ export class OrderingEngine {
   }
 
   private updateWaiting(now: number): void {
-    if (this.buffer.length === 0) this.waitingSince = undefined;
+    if (this.buffer.length === 0 && this.expected === undefined) this.waitingSince = undefined;
     else this.waitingSince ??= now;
   }
 }

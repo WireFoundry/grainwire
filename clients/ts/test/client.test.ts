@@ -1986,6 +1986,20 @@ describe("a command of which a copy is refused", () => {
     expect(adding).toEqual({ over: true, value: 5 });
   });
 
+  it.each(["not-joined", ...limits].flatMap((code) => [["not-committed", code], [code, "not-committed"]]))("C44: has the same outcome whichever comes first (%s, then %s)", async (...answers) => {
+    const { room } = await joined();
+    const adding = followed(room.request("add"));
+    await untilSent("cmd/add", 1);
+    await joinedAgain();
+    const third = await untilSent("cmd/add", 3);
+    for (const answer of answers) await reply(third, refusalWith(answer));
+    await vi.advanceTimersByTimeAsync(2_800);
+    expect(adding.over).toBe(false);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(unknownAfter(adding, third)).toBe("not-committed");
+    expect(sent("cmd/add").length).toBe(3);
+  });
+
   it("is sent again on the next connection", async () => {
     const { room } = await joined();
     const adding = followed(room.request("add"));

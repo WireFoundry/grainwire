@@ -95,6 +95,34 @@
       ]
     },
     {
+      "name": "a late snapshot or event of the room before does not put off asking for the one the client is in now",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 3}, "gives": ["snapshot i1/e1/3"]},
+        {"ms": 5000, "joined": true, "ri": "i2", "current": {"ri": "i1", "se": "e1", "seq": 3}},
+        {"ms": 5100, "snapshot": {"ri": "i1", "se": "e1", "at": 3}, "gives": ["snapshot i1/e1/3"]},
+        {"ms": 5200, "event": {"ri": "i1", "se": "e1", "seq": 4}, "gives": ["event i1/e1/4"]},
+        {"ms": 5250, "gives": ["sync"]},
+        {"ms": 5260, "resynced": {"ri": "i2", "se": "e1", "at": 0}, "current": {"ri": "i1", "se": "e1", "seq": 4}},
+        {"ms": 5270, "snapshot": {"ri": "i1", "se": "e1", "at": 4}, "gives": ["snapshot i1/e1/4"]},
+        {"ms": 7250, "gives": ["sync"]},
+        {"ms": 7260, "snapshot": {"ri": "i2", "se": "e1", "at": 0}, "gives": ["snapshot i2/e1/0"]},
+        {"ms": 22260, "gives": ["sync"]}
+      ]
+    },
+    {
+      "name": "the client asks no more for a room the server no longer says it is in",
+      "steps": [
+        {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 3}, "gives": ["snapshot i1/e1/3"]},
+        {"ms": 5000, "joined": true, "ri": "i2", "current": {"ri": "i1", "se": "e1", "seq": 3}},
+        {"ms": 5250, "gives": ["sync"]},
+        {"ms": 5260, "inSync": true},
+        {"ms": 20260, "gives": ["sync"]},
+        {"ms": 20270, "resynced": {"ri": "i2", "se": "e1", "at": 0}, "current": {"ri": "i1", "se": "e1", "seq": 3}},
+        {"ms": 20280, "joined": true, "ri": "i1", "current": {"ri": "i1", "se": "e1", "seq": 3}},
+        {"ms": 35260, "gives": ["sync"]}
+      ]
+    },
+    {
       "name": "a join of the room the client follows, whose snapshot does not come, waits for the next check",
       "steps": [
         {"ms": 0, "snapshot": {"ri": "i1", "se": "e1", "at": 3}, "gives": ["snapshot i1/e1/3"]},

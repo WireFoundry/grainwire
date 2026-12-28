@@ -165,6 +165,28 @@ class RefusedTest {
         assertEquals(JsonPrimitive(5), adding.value)
     }
 
+    @ParameterizedTest
+    @CsvSource(
+        "not-committed, not-joined", "not-joined, not-committed",
+        "not-committed, rate-limited", "rate-limited, not-committed",
+        "not-committed, too-many-requests", "too-many-requests, not-committed",
+    )
+    fun `C44 a command has the same outcome whichever of a refusal and a limit comes first`(first: String, last: String) =
+        scripted {
+            val room = join(connected())
+            val adding = start { room.request("add") }
+            untilSent("cmd/add", 1)
+            joinedAgain()
+            val third = untilSent("cmd/add", 3)
+            reply(third, refusal(first))
+            reply(third, refusal(last))
+            pass(2900)
+            assertTrue(adding.isPending)
+            pass(200)
+            assertEquals("not-committed", unknownAfter(adding, third))
+            assertEquals(3, sent("cmd/add").size)
+        }
+
     @Test
     fun `a command is sent again on the next connection after one of its copies was refused`() = scripted {
         val room = join(connected())

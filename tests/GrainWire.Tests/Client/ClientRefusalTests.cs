@@ -251,6 +251,25 @@ public sealed class ClientRefusalTests : IAsyncLifetime
         Assert.Equal(5, await adding.WaitAsync(s_patience));
     }
 
+    [Theory]
+    [InlineData("not-committed", "not-joined")]
+    [InlineData("not-committed", "rate-limited")]
+    [InlineData("rate-limited", "not-committed")]
+    public async Task C44_A_command_has_the_same_outcome_whichever_of_a_refusal_and_a_limit_comes_first(string first, string last)
+    {
+        // The time between two copies is enough for the replies to come before the next one.
+        (GrainWireClient client, Room<Counter> room) = await Join(retryInterval: TimeSpan.FromSeconds(2));
+        Task<int> adding = room.RequestAsync<int>("add");
+        Published command = await _gateway.Next("cmd/add");
+        await Reconnect(client);
+        await _gateway.Next("cmd/add");
+        await _gateway.Next("cmd/add");
+        await Refuse(client, command, first);
+        await Refuse(client, command, last);
+        Assert.Equal("not-committed", await UnknownAfter(adding, command));
+        Assert.Equal(3, Copies(command));
+    }
+
     [Fact]
     public async Task A_command_is_sent_again_on_the_next_connection_after_one_of_its_copies_was_refused()
     {

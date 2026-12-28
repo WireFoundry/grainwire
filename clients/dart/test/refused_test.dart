@@ -162,6 +162,29 @@ void main() {
       expect(adding.value, 5);
     });
 
+    for (final code in ['not-joined', ...limits]) {
+      for (final answers in [
+        ['not-committed', code],
+        [code, 'not-committed'],
+      ]) {
+        scripted('C44: has the same outcome whichever comes first (${answers.join(', then ')})', (gateway) {
+          final (client: _, :room) = gateway.joined();
+          final adding = Outcome(room.request('add'));
+          gateway.untilSent('cmd/add', 1);
+          joinedAgain(gateway);
+          final third = gateway.untilSent('cmd/add', 3);
+          for (final answer in answers) {
+            gateway.reply(third, refusalWith(answer));
+          }
+          gateway.pass(2900);
+          expect(adding.value, isNull);
+          gateway.pass(200);
+          expect(unknownAfter(adding, third), 'not-committed');
+          expect(gateway.sent('cmd/add'), hasLength(3));
+        });
+      }
+    }
+
     scripted('is sent again on the next connection', (gateway) {
       final (client: _, :room) = gateway.joined();
       final adding = Outcome(room.request('add'));

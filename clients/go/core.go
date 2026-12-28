@@ -397,7 +397,7 @@ func (c *core) receiveReply(reply *replyMessage) {
 		room.notJoined()
 	case isPassingLimit(reply) && (request.copies > 0 || request.refusal != nil):
 		// Nothing was done with this copy. An earlier one may have arrived, so this is no answer to the request: it is sent
-		// again until its time is up.
+		// again, unless another copy was refused.
 		c.finishIfRefused(request)
 		c.sendAgainLater(request)
 	case request.refused == nil:
@@ -408,10 +408,6 @@ func (c *core) receiveReply(reply *replyMessage) {
 		request.refusal = reply
 		request.refused(reply)
 		c.finishIfRefused(request)
-		if request.awaited == 0 {
-			request.giveUpAt = c.now() + lateReplyWait
-			c.wake(request.giveUpAt)
-		}
 	}
 }
 
@@ -421,9 +417,15 @@ func (c *core) sendAgainLater(request *pendingRequest) {
 }
 
 // finishIfRefused ends a command once every copy of it has been refused: only then is it certain that nothing changed.
+// One that only waits for copies of earlier connections is given up soon.
 func (c *core) finishIfRefused(request *pendingRequest) {
-	if request.refusal != nil && request.copies <= 0 {
+	switch {
+	case request.refusal == nil:
+	case request.copies <= 0:
 		c.finish(request, outcome{reply: request.refusal})
+	case request.awaited == 0:
+		request.giveUpAt = c.now() + lateReplyWait
+		c.wake(request.giveUpAt)
 	}
 }
 

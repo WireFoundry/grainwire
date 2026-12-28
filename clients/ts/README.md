@@ -36,6 +36,11 @@ try {
   runs twice. If no reply arrives in time you get `OutcomeUnknownError`, never a false "rejected". The
   same when one copy was refused and another may have run, or may run yet: you get the refusal itself
   only once every copy was refused.
+- **Limits and rooms created again.** `rate-limited` and `too-many-requests` fail a command or a join
+  that was sent once. One of which an earlier copy may have arrived is sent again until its time is up. A
+  command for a room that was since closed and created again fails with `stale-room` and leaves the new
+  room open, also before its first snapshot has come; when that one is lost, the client soon asks for it.
+  See [Guarantees](https://github.com/WireFoundry/grainwire/blob/main/docs/guarantees.md#commands).
 - **Reconnecting.** With back-off; rooms are re-joined and requests in flight are re-sent.
 - **A channel for each user.** When the server has user channels, `client.user` gets the notices
   server code sends this user, outside any room. See [The user channel](#the-user-channel).
