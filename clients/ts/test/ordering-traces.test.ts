@@ -19,6 +19,8 @@ interface Trace {
 interface TraceStep {
   ms: number;
   joined?: true;
+  /** Beside `joined`: the incarnation the join's reply names. */
+  ri?: string;
   event?: { ri: string; se: string; seq: number; h?: number; bytes?: number };
   snapshot?: { ri: string; se: string; at: number; h?: number; after?: number; missed?: number[]; gap?: true };
   inSync?: true;
@@ -62,7 +64,7 @@ function run(trace: Trace): void {
     if (step.resynced) return engine.confirmResynced(step.resynced, step.ms);
     if (step.inSync) return engine.confirmInSync(step.ms);
     if (step.joined) {
-      engine.expectBaseline(step.ms);
+      engine.expectBaseline(step.ms, step.ri);
       return [];
     }
 

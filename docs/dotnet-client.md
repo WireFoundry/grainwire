@@ -33,6 +33,11 @@ catch (OutcomeUnknownException)
 }
 ```
 
+A refusal means that nothing changed. The client sends a request without a reply again, and when an earlier copy may have
+arrived, it does so after `rate-limited` or `too-many-requests` too: a request that fails with one of these was sent once. A
+command for a room that was since closed and created again fails with `stale-room`, and `room` stays open when it is the new
+one by then, also before its first snapshot has come. [Guarantees](guarantees.md#commands) has the details.
+
 ## Install
 
 ```bash

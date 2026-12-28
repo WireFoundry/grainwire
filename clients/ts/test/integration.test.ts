@@ -348,6 +348,72 @@ describe.each(["json", "msgpack"] as const)("GrainWire client against a real ser
     expect(await room.request<number>("add", { amount: 1 })).toBe(1);
   });
 
+  it.each([
+    "the player is kicked",
+    "the room is closed",
+    "the room is created again",
+    "the room is created again and its first snapshot is lost",
+  ] as const)("C44: reports an unknown outcome when a command ran and only its second copy was refused: %s", async (what) => {
+    const id = newId();
+    const isKicked = what === "the player is kicked";
+    const isThere = what.startsWith("the room is created again");
+    let tokens = 0;
+    let mayReconnect: () => void = () => undefined;
+    const reconnect = new Promise<void>((resolve) => (mayReconnect = resolve));
+    const alice = await open("alice");
+    // The command is sent again after the reconnect and not before: the reconnect waits for the test, and the retry
+    // interval is longer than the test.
+    const bob = await open("bob", {
+      retryIntervalMs: 60_000,
+      token: async () => {
+        if (++tokens > 1) await reconnect;
+        return "any";
+      },
+    });
+    const aliceRoom = await alice.join<CounterView>("counter", id, { create: true });
+    const bobRoom = await bob.join<CounterView>("counter", id);
+    const aliceSees = watch(aliceRoom);
+
+    // The command runs, and its reply is lost.
+    await control(`drop?clientId=${bob.clientId}&type=$reply&count=1`);
+    let over = false;
+    const adding = bobRoom.request("add", { amount: 5 }).then(
+      () => expect.fail("The command succeeded."),
+      (error: unknown) => {
+        over = true;
+        return error;
+      },
+    );
+    await until(() => aliceSees.values.at(-1) === 5, "the command to run");
+    if (isKicked) {
+      await aliceRoom.request("kick", { player: "bob" });
+      await until(() => bobRoom.closed, "bob is told");
+    }
+
+    await control(`disconnect?clientId=${bob.clientId}`);
+    await until(() => bob.state === "reconnecting", "bob notices the drop");
+    if (!isKicked) {
+      await aliceRoom.request("close");
+      await until(() => aliceRoom.closed, "alice is told"); // until then, joining gives her the old room
+    }
+
+    if (isThere) await alice.join("counter", id, { create: true, options: { start: 100 } });
+    // The user channel has a snapshot of its own.
+    if (what.endsWith("is lost")) await control(`drop?clientId=${bob.clientId}&type=$snapshot&count=2`);
+    expect(over).toBe(false);
+    mayReconnect();
+
+    const error = await adding;
+    expect(error).toBeInstanceOf(OutcomeUnknownError);
+    expect((error as OutcomeUnknownError).cause).toMatchObject({ name: "RoomError", code: isThere ? "stale-room" : "not-joined" });
+    expect(bobRoom.closed).toBe(!isThere);
+    if (!isThere) return;
+
+    // The command did not run in the room that has taken the other's place, and bob follows that one.
+    await until(() => bobRoom.view?.value === 100, "bob has the state of the new room");
+    expect(await bobRoom.request<number>("add", { amount: 1 })).toBe(101);
+  });
+
   // Failure test #5 of the design.
   it("C12: keeps a player with two tabs online while both tabs reconnect", async () => {
     const id = newId();

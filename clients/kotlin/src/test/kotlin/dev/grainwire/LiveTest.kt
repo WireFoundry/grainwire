@@ -3,6 +3,7 @@ package dev.grainwire
 import dev.grainwire.support.TestHost
 import dev.grainwire.support.json
 import dev.grainwire.support.value
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -26,6 +27,7 @@ import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
+import org.junit.jupiter.params.provider.ValueSource
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -317,6 +319,68 @@ class LiveTest {
         // After the reconnect it is sent again under the same command id, and the room answers from its memory.
         assertEquals(3, inFlight.await())
         assertEquals(3, room.add(0))
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+        strings = [
+            "the player is kicked",
+            "the room is closed",
+            "the room is created again",
+            "the room is created again and its first snapshot is lost",
+        ],
+    )
+    fun `C44 reports an unknown outcome when a command ran and only its second copy was refused`(what: String) = live {
+        val id = newId()
+        val isKicked = what == "the player is kicked"
+        val isThere = what.startsWith("the room is created again")
+        val alice = open("alice")
+        // The command is sent again after the reconnect and not before: the reconnect waits for the test, and the retry
+        // interval is longer than the test.
+        val tokens = AtomicInteger()
+        val mayReconnect = CompletableDeferred<Unit>()
+        val bob = open("bob") {
+            retryInterval = 1.minutes
+            token {
+                if (tokens.incrementAndGet() > 1) mayReconnect.await()
+                "any"
+            }
+        }
+        val aliceRoom = alice.join("counter", id, create = true)
+        val bobRoom = bob.join("counter", id)
+        val aliceSees = Seen(aliceRoom)
+
+        // The command runs, and its reply is lost.
+        TestHost.drop(bob, "\$reply", 1)
+        val adding = async { runCatching { bobRoom.add(5) } }
+        until("the command to run") { aliceSees.values.lastOrNull() == 5 }
+        if (isKicked) {
+            aliceRoom.request("kick", json("player" to "bob"))
+            until("bob is told") { bobRoom.isClosed }
+        }
+
+        TestHost.disconnect(bob)
+        until("bob notices the drop") { bob.state == ClientState.RECONNECTING }
+        if (!isKicked) {
+            aliceRoom.request("close")
+            until("alice is told") { aliceRoom.isClosed } // until then, joining gives her the old room
+        }
+
+        if (isThere) alice.join("counter", id, create = true, options = json("start" to 100))
+        // The user channel has a snapshot of its own.
+        if (what.endsWith("is lost")) TestHost.drop(bob, "\$snapshot", 2)
+        assertFalse(adding.isCompleted)
+        mayReconnect.complete(Unit)
+
+        val error = adding.await().exceptionOrNull()
+        assertTrue(error is OutcomeUnknownException, "$error")
+        assertEquals(if (isThere) "stale-room" else "not-joined", (error?.cause as? RoomException)?.code)
+        assertEquals(!isThere, bobRoom.isClosed)
+        if (!isThere) return@live
+
+        // The command did not run in the room that has taken the other's place, and bob follows that one.
+        until("bob has the state of the new room") { bobRoom.view.value == 100 }
+        assertEquals(101, bobRoom.add())
     }
 
     @Test

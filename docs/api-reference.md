@@ -631,7 +631,7 @@ A request or a join fails with one of these:
 |---|---|---|---|
 | `RejectedException` | `RejectedError` | The room refused it. Nothing changed. `Reason` is the text and `Code` the code the room passed to `Reject`. | Show the reason. |
 | `RoomException` | `RoomError` | It could not be processed. Nothing changed. `Code` says why, for example `room-not-found` or `handler-error`. | Show an error. |
-| `OutcomeUnknownException` | `OutcomeUnknownError` | No reply came in time, or before the client was closed. The command may or may not have been applied. | Call `SyncAsync` / `sync` and look at the state. |
+| `OutcomeUnknownException` | `OutcomeUnknownError` | No reply came in time, or before the client was closed; or the command was sent more than once, one copy was refused, and no reply said what became of another (the refusal is the `InnerException` / `cause`). The command may or may not have been applied. | Call `SyncAsync` / `sync` and look at the state. |
 | `NotConnectedException` | `NotConnectedError` | Not sent: there is no connection right now, or, for `Send` / `send`, the room has not been joined again yet after a reconnect. | Ask the user to try again once the connection is back. |
 | `NotSentException` | `NotSentError` | Not sent, and trying again would not help: the server does not take the request at the MQTT QoS of `CommandQoS` / `commandQos`, or (.NET only) the request is larger than the server accepts, or the connection is in MessagePack and the request holds a number it cannot carry (`1e400`). Nothing changed. Reported at once, without waiting for a reply. | Lower `CommandQoS`, send less, or send the number as a string. |
 | `RoomClosedException` | `RoomClosedError` | The room has ended for this client. | Stop using the room. |
@@ -639,7 +639,10 @@ A request or a join fails with one of these:
 
 In .NET all of them derive from `GrainWireClientException`.
 
-A request without a reply is sent again with the same command id, so it never runs twice.
+A request without a reply is sent again with the same command id, so it never runs twice. When one copy is refused and another
+may have run, or may run yet, the client waits for the other replies: you get the refusal only once every copy was refused.
+What `stale-room`, `rate-limited` and `too-many-requests` mean for a command or a join is in
+[Guarantees](guarantees.md#commands).
 
 The full list of codes is in [Wire protocol](protocol.md).
 

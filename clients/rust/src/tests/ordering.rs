@@ -40,6 +40,8 @@ struct TraceOptions {
 struct Step {
     ms: u64,
     joined: Option<bool>,
+    #[serde(default)]
+    ri: String,
     event: Option<TraceMessage>,
     snapshot: Option<TraceMessage>,
     in_sync: Option<bool>,
@@ -215,7 +217,7 @@ impl Run {
         if let Some(h) = step.not_given {
             self.engine.history_not_given(h);
         } else if step.joined.is_some() {
-            self.engine.expect_baseline(now);
+            self.engine.expect_baseline(now, &step.ri);
         } else {
             self.ticked = step.ms;
             return self.tick(step.ms);

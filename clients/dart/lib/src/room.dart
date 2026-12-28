@@ -62,6 +62,10 @@ final class Room {
 
   /// The user channel was taken away on the server: its place is no use in the channel that replaces it.
   bool _placeLost = false;
+
+  /// The incarnation of the room this client is in, as the server last said with a reply or a snapshot. The engine is
+  /// behind it while the snapshot of a room that was created anew is on its way, or lost.
+  String? _incarnation;
   bool _syncing = false;
   Future<void>? _rejoining;
   int _rejoinDelay;
@@ -134,14 +138,19 @@ final class Room {
   /// Throws [RejectedException] when the room refused it, [RoomException] when it could not be processed, and
   /// [OutcomeUnknownException] when no reply arrived within [timeout] (`requestTimeout` of the client by default, 5
   /// minutes at most), or before the client was closed. It is sent again with the same command id until then, so it
-  /// cannot run twice.
+  /// cannot run twice. That is thrown too when one copy was refused and another may have run.
   Future<dynamic> request(String name, [Object? data, Duration? timeout]) async {
     _ensureOpen();
-    return _interpret(
-      await _client._request(_RequestKind.command, key, 'cmd/$name', {
-        'ri': ?_engine.current.ri,
-        'd': ?data,
-      }, timeout: timeout == null ? null : Settings.patience(timeout, 'timeout')),
+    final ri = _engine.current.ri;
+    return _resultOf(
+      await _client._request(
+        _RequestKind.command,
+        key,
+        'cmd/$name',
+        {'ri': ?ri, 'd': ?data},
+        timeout: timeout == null ? null : Settings.patience(timeout, 'timeout'),
+        refused: (refusal) => _closeIfGone(refusal, ri),
+      ),
     );
   }
 
@@ -194,7 +203,8 @@ final class Room {
       'before': ?(continues ? _pageBefore : before),
       'limit': ?limit,
     });
-    _interpret(reply);
+    _closeIfGone(reply, ri);
+    _resultOf(reply);
     final ReplyMessage(:events, :next) = reply;
 
     // A snapshot that set the starting point anew while this page was on its way wins: the page is returned, and does
@@ -234,13 +244,15 @@ final class Room {
   /// the snapshot of a join can send at once: the snapshot comes before the reply.
   bool get _takesCommands => _attached || _accepted;
 
-  void _joined(int now) {
+  /// The server has accepted a join, to the incarnation [ri] of the room when its reply names one.
+  void _joined(String? ri, int now) {
     _attached = true;
     _placeLost = false;
     _joinedOnce = true;
     _rejoinDelay = _client._settings.reconnectDelay;
     _nextRejoinAt = null;
-    _engine.expectBaseline(now);
+    _incarnation = ri ?? _incarnation;
+    _engine.expectBaseline(ri, now);
     _watchEngine();
     // What waited for the room goes out now, under its original command ids.
     _client._sendWaitingCommands(key);
@@ -320,13 +332,14 @@ final class Room {
         'h': ?h,
       });
       if (reply.status == ReplyMessage.ok) {
-        _joined(_client._clock());
+        _joined(reply.ri, _client._clock());
       } else if (reply.code == 'room-not-found') {
         _close(const ClosedInfo(ClosedReason.lost));
-      } else if (reply.status == ReplyMessage.rejected || reply.code == 'not-member') {
+      } else if ((reply.status == ReplyMessage.rejected && !reply.isPassingLimit) || reply.code == 'not-member') {
         _close(ClosedInfo(ClosedReason.removed, reply.reason));
       } else {
-        // "unavailable" and the like: the room could not be reached just now (a silo is recovering, say).
+        // "unavailable" and the like: the room could not be reached just now (a silo is recovering, say), or the client
+        // joined too many rooms at once for the gateway's limit.
         _retryRejoinLater();
       }
     } on GrainWireException {
@@ -432,6 +445,7 @@ final class Room {
         case 'in-sync' when reply.status == ReplyMessage.ok:
           _apply(_engine.confirmInSync(_client._clock()));
         case 'resynced' when reply.status == ReplyMessage.ok:
+          _incarnation = reply.ri ?? _incarnation;
           _apply(_engine.confirmResynced((ri: reply.ri, se: reply.se, at: reply.at), _client._clock()));
         case 'room-not-found':
           _close(const ClosedInfo(ClosedReason.lost));
@@ -490,6 +504,8 @@ final class Room {
     // Pages of history asked for without a position end before what the app has been given: after a first snapshot, a
     // new incarnation or a gap, that is where this snapshot's events begin.
     if (_pageIncarnation != snapshot.ri || historyGap) {
+      // Not for the incarnation the app is shown already: a late snapshot of it does not say where the client is.
+      if (_pageIncarnation != snapshot.ri) _incarnation = snapshot.ri;
       _pageResets++;
       _pageIncarnation = snapshot.ri;
       _pageBefore = replayed.firstOrNull?.h ?? (snapshot.h ?? 0) + 1;
@@ -548,17 +564,19 @@ final class Room {
     _anyHandlers.call((handler) => handler(name, data, meta));
   }
 
-  Object? _interpret(ReplyMessage reply) {
-    if (reply.status != ReplyMessage.ok && reply.status != ReplyMessage.rejected) {
-      switch (reply.code) {
-        case 'room-not-found' || 'stale-room':
-          _close(const ClosedInfo(ClosedReason.lost));
-        case 'not-member':
-          _close(const ClosedInfo(ClosedReason.removed));
-      }
+  /// Closes the room when the reply to a command for the incarnation [ri] says that it is gone.
+  void _closeIfGone(ReplyMessage reply, String? ri) {
+    if (reply.status == ReplyMessage.ok || reply.status == ReplyMessage.rejected) return;
+    switch (reply.code) {
+      case 'room-not-found':
+        _close(const ClosedInfo(ClosedReason.lost));
+      // A command can wait while its room is created anew. The reply then speaks of a room this client has left behind, and
+      // not of the one it is in. The snapshot of that one may be on its way still, or lost.
+      case 'stale-room' when ri == _incarnation:
+        _close(const ClosedInfo(ClosedReason.lost));
+      case 'not-member':
+        _close(const ClosedInfo(ClosedReason.removed));
     }
-
-    return _resultOf(reply);
   }
 
   void _ensureOpen() {

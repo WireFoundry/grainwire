@@ -66,6 +66,8 @@ struct OrderingEngine {
     private var stream: Stream?
     private var position = 0
     private var waitingSince: Int?
+    /// The incarnation the server said the client is in now, while no snapshot of it has arrived.
+    private var expected: String?
     private var lastSyncAt = never
     private var lastActivityAt: Int
 
@@ -113,9 +115,11 @@ struct OrderingEngine {
         notGivenFrom = min(from, notGivenFrom ?? from)
     }
 
-    /// Call when a snapshot should have arrived (after a successful join) but may have been lost.
-    mutating func expectBaseline(now: Int) {
-        if !isReady { waitingSince = waitingSince ?? now }
+    /// Call when a snapshot should have arrived (after a successful join) but may have been lost. `ri` is the incarnation the
+    /// server says the client is in now, if it named one: a client that follows another one has no baseline of it yet.
+    mutating func expectBaseline(ri: String?, now: Int) {
+        if let ri { expected = ri == stream?.ri ? nil : ri }
+        if isReady { updateWaiting(now: now) } else { waitingSince = waitingSince ?? now }
     }
 
     mutating func receive(_ snapshot: SnapshotMessage, now: Int) -> [OrderingAction] {
@@ -162,7 +166,7 @@ struct OrderingEngine {
             advance(to: event)
             var actions = [OrderingAction.give(event)]
             if buffer.isEmpty {
-                waitingSince = nil
+                updateWaiting(now: now)
                 return actions
             }
 
@@ -181,6 +185,7 @@ struct OrderingEngine {
     /// what to apply: nothing, unless a snapshot was held back for the answer to this sync and can be applied now.
     mutating func confirmInSync(now: Int) -> [OrderingAction] {
         lastActivityAt = now
+        expected = nil
 
         // Anything held from another epoch or incarnation is stale, because the server just confirmed which stream is current.
         // Keeping it would make the client ask for a sync again and again. Later events of this stream were sent after the
@@ -207,11 +212,13 @@ struct OrderingEngine {
     /// The server answered a sync with "resynced": just before, it sent a snapshot of the stream that is current, and the reply
     /// says which one (`ri`, `se`, `at`; nil where the reply has none). If that very snapshot was refused because it belongs to
     /// a stream the client had left, the client was wrong about which of the two streams is over (it had followed a late
-    /// snapshot of an epoch it had never seen), and the snapshot is applied after all.
+    /// snapshot of an epoch it had never seen), and the snapshot is applied after all. A snapshot of an incarnation the client
+    /// does not follow yet was lost: the client asks for it again soon.
     mutating func confirmResynced(ri: String?, se: String?, at: Int?, now: Int) -> [OrderingAction] {
         // That a refused snapshot arrived after the sync was sent does not make it the answer: the answer can be lost, and a
         // late snapshot of the stream that really is over can arrive in its place. So it has to be the snapshot the reply
         // names, and a reply that names none (an older server) overrides nothing. Only the last snapshot to arrive is kept.
+        expectBaseline(ri: ri, now: now)
         guard let refused, refused.ri == ri, refused.se == se, refused.at == at else { return [] }
         if couldHideKeptEvents(refused) {
             // The sync named no place, since the client has seen no kept event. The next one does, and `tick` sends it.
@@ -274,6 +281,7 @@ struct OrderingEngine {
 
         retired.removeAll { $0 == stream }
         refused = nil
+        if snapshot.ri == expected { expected = nil }
         self.stream = stream
         position = snapshot.at
         dropStale()
@@ -323,6 +331,6 @@ struct OrderingEngine {
     }
 
     private mutating func updateWaiting(now: Int) {
-        waitingSince = buffer.isEmpty ? nil : waitingSince ?? now
+        waitingSince = buffer.isEmpty && expected == nil ? nil : waitingSince ?? now
     }
 }

@@ -424,7 +424,7 @@ async fn c41_a_request_that_was_sent_has_an_unknown_outcome_when_the_client_is_c
     client.close().await;
     settle().await;
     // The server may have done the first one, and only its reply is missing.
-    let Error::OutcomeUnknown { command_id } = sent.failed() else { panic!("its outcome is unknown") };
+    let Error::OutcomeUnknown { command_id, .. } = sent.failed() else { panic!("its outcome is unknown") };
     assert_eq!(command_id, g.sent("cmd/add")[0].cmd());
     assert_fails!(held_back.failed(), Error::NotConnected);
     assert_eq!(g.sent("cmd/add").len(), 1);

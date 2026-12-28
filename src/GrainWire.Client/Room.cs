@@ -55,6 +55,10 @@ public abstract class Room
     private long _pageBefore;
     private string? _pageIncarnation;
 
+    // The incarnation of the room this client is in, as the server last said with a reply or a snapshot. The engine is
+    // behind it while the snapshot of a room that was created anew is on its way, or lost.
+    private string? _incarnation;
+
     // Counts the times a snapshot set _pageBefore anew. A page that was asked for before such a reset says nothing
     // about where the pages continue after it.
     private int _pageResets;
@@ -252,7 +256,7 @@ public abstract class Room
     /// <exception cref="RoomException">The command could not be processed.</exception>
     /// <exception cref="OutcomeUnknownException">
     /// No reply arrived in time, or before the client was closed. Until then the command is re-sent with the same command
-    /// id, so it cannot run twice.
+    /// id, so it cannot run twice. Or one copy was refused and another may have run.
     /// </exception>
     /// <exception cref="RoomClosedException">The room is closed for this client.</exception>
     /// <exception cref="NotConnectedException">There is no connection right now.</exception>
@@ -387,7 +391,13 @@ public abstract class Room
                 commandId => ClientPayload.History(commandId, incarnation, from, limit), null,
                 (reply, error) =>
                 {
-                    Exception? failure = reply is null ? error : InterpretLocked(reply);
+                    Exception? failure = error;
+                    if (reply is not null)
+                    {
+                        CloseIfGoneLocked(reply, incarnation);
+                        failure = GrainWireClient.ToException(reply);
+                    }
+
                     if (failure is OperationCanceledException cancelled)
                     {
                         completion.TrySetCanceled(cancelled.CancellationToken);
@@ -487,14 +497,18 @@ public abstract class Room
 
     internal RoomClosedReason? ClosedReasonLocked => _closedReason;
 
-    internal void JoinedLocked(long now)
+    /// <summary>The server has accepted a join.</summary>
+    /// <param name="incarnation">The incarnation of the room that was joined, or null when the reply names none.</param>
+    /// <param name="now">The current time.</param>
+    internal void JoinedLocked(string? incarnation, long now)
     {
         _attached = true;
         _channelPlaceLost = false;
         _joinedOnce = true;
         _rejoinDelay = Client.Options.ReconnectDelay;
         _nextRejoinAt = null;
-        _engine.ExpectBaseline(now);
+        _incarnation = incarnation ?? _incarnation;
+        _engine.ExpectBaseline(incarnation, now);
 
         // What waited for the room goes out now, under its original command ids.
         Client.SendWaitingCommandsLocked(Key);
@@ -679,19 +693,20 @@ public abstract class Room
                 }
                 else if (reply.Status == ReplyStatus.Ok)
                 {
-                    JoinedLocked(GrainWireClient.Now);
+                    JoinedLocked(reply.Incarnation, GrainWireClient.Now);
                 }
                 else if (reply.Code == Wire.RoomNotFound)
                 {
                     CloseLocked(RoomClosedReason.Lost, null, notify: true);
                 }
-                else if (reply.Status == ReplyStatus.Rejected || reply.Code == Wire.NotMember)
+                else if ((reply.Status == ReplyStatus.Rejected && !GrainWireClient.IsPassingLimit(reply)) || reply.Code == Wire.NotMember)
                 {
                     CloseLocked(RoomClosedReason.Removed, reply.Reason, notify: true);
                 }
                 else
                 {
-                    // "unavailable" and the like: the room could not be reached just now (a silo is recovering, say).
+                    // "unavailable" and the like: the room could not be reached just now (a silo is recovering, say), or
+                    // the client joined too many rooms at once for the gateway's limit.
                     RetryRejoinLaterLocked();
                 }
 
@@ -883,7 +898,7 @@ public abstract class Room
                 commandId => ClientPayload.Command(commandId, incarnation, dataJson, noReply: false), timeout,
                 (reply, error) =>
                 {
-                    Exception? failure = reply is null ? error : InterpretLocked(reply);
+                    Exception? failure = reply is null ? error : GrainWireClient.ToException(reply);
                     if (failure is OperationCanceledException cancelled)
                     {
                         completion.TrySetCanceled(cancelled.CancellationToken);
@@ -896,7 +911,7 @@ public abstract class Room
                     {
                         completion.TrySetResult(reply!.Data);
                     }
-                }, this)!;
+                }, this, refusal => CloseIfGoneLocked(refusal, incarnation))!;
         }
 
         using (cancellationToken.Register(() =>
@@ -963,6 +978,7 @@ public abstract class Room
                         }
                         else if (reply.Code == Wire.Resynced)
                         {
+                            _incarnation = reply.Incarnation ?? _incarnation;
                             ApplyLocked(_engine.ConfirmResynced(reply.Incarnation, reply.Epoch, reply.At, GrainWireClient.Now));
                         }
                     }
@@ -1058,6 +1074,13 @@ public abstract class Room
                     // first snapshot, a new incarnation or a gap, that is where this snapshot's events begin.
                     if (_pageIncarnation != snapshot.Incarnation || snapshotAction.HistoryGap)
                     {
+                        if (_pageIncarnation != snapshot.Incarnation)
+                        {
+                            // Not for the incarnation the app is shown already: a late snapshot of it does not say where
+                            // the client is.
+                            _incarnation = snapshot.Incarnation;
+                        }
+
                         _pageResets++;
                         _pageIncarnation = snapshot.Incarnation;
                         _pageBefore = snapshotAction.Replayed.Count > 0
@@ -1183,22 +1206,28 @@ public abstract class Room
         }
     }
 
-    /// <summary>Returns the error a command's reply stands for, or null when it succeeded. Some errors also mean the room is gone.</summary>
-    private Exception? InterpretLocked(ReplyEnvelope reply)
+    /// <summary>
+    /// Closes the room when the reply to a command says that it is gone. A command can wait while its room is created anew:
+    /// "stale-room" then speaks of a room this client has left behind, and not of the one it is in. The snapshot of that one
+    /// may be on its way still, or lost.
+    /// </summary>
+    /// <param name="reply">The reply.</param>
+    /// <param name="incarnation">The incarnation the command named.</param>
+    private void CloseIfGoneLocked(ReplyEnvelope reply, string? incarnation)
     {
-        if (reply.Status == ReplyStatus.Error)
+        if (reply.Status != ReplyStatus.Error)
         {
-            if (reply.Code is Wire.RoomNotFound or Wire.StaleRoom)
-            {
-                CloseLocked(RoomClosedReason.Lost, null, notify: true);
-            }
-            else if (reply.Code == Wire.NotMember)
-            {
-                CloseLocked(RoomClosedReason.Removed, null, notify: true);
-            }
+            return;
         }
 
-        return GrainWireClient.ToException(reply);
+        if (reply.Code == Wire.RoomNotFound || (reply.Code == Wire.StaleRoom && incarnation == _incarnation))
+        {
+            CloseLocked(RoomClosedReason.Lost, null, notify: true);
+        }
+        else if (reply.Code == Wire.NotMember)
+        {
+            CloseLocked(RoomClosedReason.Removed, null, notify: true);
+        }
     }
 
     private void EnsureOpenLocked()

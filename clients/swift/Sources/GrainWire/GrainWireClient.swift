@@ -88,7 +88,7 @@ public final class GrainWireClient: Sendable {
     ///     returns, miss the events that arrive in between.
     ///
     /// Throws ``GrainWireError/rejected(code:reason:)`` when the room refuses, ``GrainWireError/failed(code:reason:)`` when it
-    /// cannot be joined, and ``GrainWireError/outcomeUnknown(commandID:)`` when no reply arrived in time or no snapshot
+    /// cannot be joined, and ``GrainWireError/outcomeUnknown(commandID:refusal:)`` when no reply arrived in time or no snapshot
     /// followed it: the player may then be a member of the room, and joining again is safe. Throws
     /// ``GrainWireError/notSent(_:)`` when the server does not take requests at the QoS of ``GrainWireOptions/commandQoS``, and
     /// ``GrainWireError/invalidArgument(_:)`` when `type` or `id` is not 1 to 128 characters of `A-Z a-z 0-9 _ . ~ -`.
@@ -128,7 +128,7 @@ public final class GrainWireClient: Sendable {
     }
 
     /// Closes the connection for good. A request that was sent and has no reply yet fails with
-    /// ``GrainWireError/outcomeUnknown(commandID:)``, everything else that waits with ``GrainWireError/notConnected``.
+    /// ``GrainWireError/outcomeUnknown(commandID:refusal:)``, everything else that waits with ``GrainWireError/notConnected``.
     public func close() {
         core.post { $0.close() }
     }

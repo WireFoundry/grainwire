@@ -64,6 +64,10 @@ pub(crate) struct RoomCore {
     place_lost: bool,
     ready_waiters: Vec<ReadyWaiter>,
 
+    /// The incarnation of the room this client is in, as the server last said with a reply or a snapshot. The engine is behind
+    /// it while the snapshot of a room that was created anew is on its way, or lost.
+    incarnation: Option<String>,
+
     is_rejoining: bool,
     /// True while the client waits for this room to be joined again, among the others (see `Core::resume_rooms`).
     pub(crate) is_in_round: bool,
@@ -149,6 +153,7 @@ impl RoomCore {
             joined_once: false,
             place_lost: false,
             ready_waiters: Vec::new(),
+            incarnation: None,
             is_rejoining: false,
             is_in_round: false,
             rejoin_delay: options.reconnect_delay,
@@ -186,6 +191,13 @@ impl RoomCore {
         self.detach();
         self.rejoin_at = None; // the reconnect joins again
         self.sync_once_joined = false; // and that join names the place
+    }
+
+    /// Takes the incarnation from a reply that came with a snapshot, when it names one.
+    fn is_in(&mut self, reply: &ReplyMessage) {
+        if !reply.stream.ri.is_empty() {
+            self.incarnation = Some(reply.stream.ri.clone());
+        }
     }
 
     fn detach(&mut self) {
@@ -314,7 +326,7 @@ impl Core {
             return;
         }
         if room.joining.is_some() {
-            self.finish_join(id, &Err(Error::OutcomeUnknown { command_id: String::new() }));
+            self.finish_join(id, &Err(Error::OutcomeUnknown { command_id: String::new(), refusal: None }));
         } else {
             self.leave(id, None);
         }
@@ -388,20 +400,18 @@ impl Core {
         Ok((room.key.clone(), room.engine.incarnation().map(str::to_owned)))
     }
 
-    /// The reply of a command, or the error it ended with. Some errors also mean that the room is gone.
-    pub(crate) fn command_result(&mut self, id: RoomId, outcome: Outcome) -> Outcome {
-        let reply = outcome?;
-        if reply.status == Status::Error {
-            let reason = match reply.code() {
-                "room-not-found" | "stale-room" => Some(ClosedReason::Lost),
-                "not-member" => Some(ClosedReason::Removed),
-                _ => None,
-            };
-            if let Some(reason) = reason {
-                self.close_room(id, ClosedInfo { reason, message: None }, true);
-            }
-        }
-        reply.error().map_or(Ok(reply), Err)
+    /// Closes the room when the refusal of a command for the incarnation `ri` says that it is gone.
+    pub(crate) fn end_if_gone(&mut self, id: RoomId, ri: Option<&str>, refusal: &ReplyMessage) {
+        // A command can wait while its room is created anew. The reply then speaks of a room this client has left behind, and
+        // not of the one it is in. The snapshot of that one may be on its way still, or lost.
+        let is_of_this_room = self.rooms.get(&id).is_some_and(|room| room.incarnation.as_deref() == ri);
+        let reason = match (refusal.status, refusal.code()) {
+            (Status::Error, "room-not-found") => ClosedReason::Lost,
+            (Status::Error, "stale-room") if is_of_this_room => ClosedReason::Lost,
+            (Status::Error, "not-member") => ClosedReason::Removed,
+            _ => return,
+        };
+        self.close_room(id, ClosedInfo { reason, message: None }, true);
     }
 }
 
@@ -466,7 +476,7 @@ impl Core {
     }
 
     pub(crate) fn page_answered(&mut self, id: RoomId, call: PageCall, outcome: Outcome) {
-        let result = self.command_result(id, outcome);
+        let result = outcome.and_then(ReplyMessage::accepted);
         if let Some(room) = self.rooms.get_mut(&id).filter(|_| call.continues.is_some()) {
             // A snapshot that set the starting point anew while this page was on its way wins: the page is returned, and does
             // not move where the next ones continue.
@@ -557,12 +567,10 @@ impl Core {
         if self.rooms.get(&id).is_none_or(|room| room.joining.is_none()) {
             return;
         }
-        let accepted = outcome.and_then(|reply| reply.error().map_or(Ok(()), Err));
-        if accepted.is_err() {
-            self.finish_join(id, &accepted);
-            return;
+        match outcome.and_then(ReplyMessage::accepted) {
+            Ok(reply) => self.joined(id, &reply),
+            Err(error) => return self.finish_join(id, &Err(error)),
         }
-        self.joined(id);
         // The reply and the snapshot can arrive in either order, and the snapshot can be lost. If it is, the room asks for one
         // with a sync (see `OrderingEngine::expect_baseline`); this waits for whichever arrives.
         self.when_ready(id, command_id, ReadyCall::Join);
@@ -588,7 +596,7 @@ impl Core {
     }
 
     /// For when the server has accepted a join.
-    fn joined(&mut self, id: RoomId) {
+    fn joined(&mut self, id: RoomId, reply: &ReplyMessage) {
         let now = self.now();
         let Some(room) = self.rooms.get_mut(&id) else { return };
         room.is_attached = true;
@@ -596,7 +604,8 @@ impl Core {
         room.joined_once = true;
         room.rejoin_delay = self.options.reconnect_delay;
         room.rejoin_at = None;
-        room.engine.expect_baseline(now);
+        room.is_in(reply);
+        room.engine.expect_baseline(now, &reply.stream.ri);
         let syncs = std::mem::take(&mut room.sync_once_joined);
         let key = room.key.clone();
         self.watch_engine(id);
@@ -704,10 +713,12 @@ impl Core {
             Err(Error::NotSent { .. }) => {}
             // No reply in time. If the connection is gone, the reconnect joins again; if it is up, the room tries again later.
             Err(_) => self.rejoin_later(id),
-            Ok(reply) if reply.status == Status::Ok => self.joined(id),
+            Ok(reply) if reply.status == Status::Ok => self.joined(id, &reply),
             Ok(reply) if reply.code() == "room-not-found" => {
                 self.close_room(id, ClosedInfo { reason: ClosedReason::Lost, message: None }, true);
             }
+            // A limit of the gateway passes: the client joined too many rooms at once, say.
+            Ok(reply) if reply.is_passing_limit() => self.rejoin_later(id),
             Ok(reply) if reply.status == Status::Rejected || reply.code() == "not-member" => {
                 self.close_room(id, ClosedInfo { reason: ClosedReason::Removed, message: reply.reason }, true);
             }
@@ -858,7 +869,12 @@ impl Core {
 
         // Pages of history asked for without a position end before what the app has been given: after a first snapshot, a new
         // incarnation or a gap, that is where this snapshot's events begin.
-        if history_gap || room.pages.incarnation.as_ref() != Some(&message.stream.ri) {
+        let is_of_another = room.pages.incarnation.as_ref() != Some(&message.stream.ri);
+        if is_of_another {
+            // Not for the incarnation the app is shown already: a late snapshot of it does not say where the client is.
+            room.incarnation = Some(message.stream.ri.clone());
+        }
+        if history_gap || is_of_another {
             room.pages.resets += 1;
             room.pages.incarnation = Some(message.stream.ri.clone());
             room.pages.before = replayed.first().map_or(message.h + 1, |oldest| oldest.h);
@@ -941,7 +957,7 @@ impl Core {
         room.ready_waiters = waiting;
         let late: Vec<ReadyWaiter> = late;
         for waiter in late {
-            self.is_ready(id, waiter.call, Err(Error::OutcomeUnknown { command_id: waiter.command_id }));
+            self.is_ready(id, waiter.call, Err(Error::OutcomeUnknown { command_id: waiter.command_id, refusal: None }));
         }
 
         let is_connected = self.is_connected();
@@ -1019,6 +1035,7 @@ impl Core {
                 self.apply(id, actions);
             }
             (Status::Ok, "resynced") => {
+                room.is_in(reply);
                 let actions = room.engine.confirm_resynced(&reply.stream, reply.at, now);
                 self.apply(id, actions);
             }

@@ -53,7 +53,12 @@ It has no release yet, so this takes the newest commit. It needs Go 1.26 or late
 - **Kept events.** When the room keeps events (`keep: true` on the server), the ones you missed are replayed to your
   `On(...)` handlers before the snapshot, in order, each once. Older ones can be read page by page.
 - **Safe retries.** A request without a reply is re-sent with the same command id, so it never runs twice. If no reply
-  arrives in time you get an `OutcomeUnknownError`, never a false "rejected".
+  arrives in time you get an `OutcomeUnknownError`, never a false "rejected". The same when one copy was refused and
+  another may have run, or may run yet: you get the refusal itself only once every copy was refused.
+- **Limits and rooms created again.** `rate-limited` and `too-many-requests` fail a command or a join that was sent once.
+  One of which an earlier copy may have arrived is sent again until its time is up. A command for a room that was since
+  closed and created again fails with `stale-room` and leaves the new room open, also before its first snapshot has come;
+  when that one is lost, the client soon asks for it. See [Guarantees](https://github.com/WireFoundry/grainwire/blob/main/docs/guarantees.md#commands).
 - **Reconnecting.** With back-off; rooms are re-joined and requests in flight are re-sent.
 - **Limits.** What waits for a slow handler or a slow network has a limit, so memory does not grow without end. See
   [Handlers](#handlers) and `ErrNotSent`.
@@ -144,7 +149,7 @@ client, err := grainwire.Connect(ctx, address, &grainwire.Options{
 |---|---|
 | `*RejectedError` (`Code`, `Reason`) | The room refused the command. Nothing changed. |
 | `*RoomError` (`Code`, `Reason`) | It could not be processed (`handler-error`, `not-committed`, `room-not-found` ...). Nothing changed. |
-| `*OutcomeUnknownError` (`CommandID`) | No reply in time, or before the client was closed or your context ended; it then wraps the context's error. The command may or may not have been applied. |
+| `*OutcomeUnknownError` (`CommandID`, `Refusal`) | No reply in time, or before the client was closed or your context ended; it then wraps the context's error. Or it was sent more than once, one copy was refused, and no reply said what became of another (that is `Refusal`). The command may or may not have been applied. |
 | `ErrNotConnected` | Not sent: there is no connection right now, or, for `Send`, the room has not been joined again yet. |
 | `ErrNotSent` | Not sent, and trying again would not help at once: the server takes no message at `CommandQoS`, 1,000 requests are waiting for a reply already, or 1,000 messages for a slow network. Nothing changed. |
 | `*RoomClosedError` (`Reason`) | The room is closed for this client. |

@@ -68,10 +68,11 @@ fun snapshot(
     after: Long? = null,
     missed: List<Missed>? = null,
     gap: Boolean = false,
+    ri: String = "i1",
 ) = json(
     "t" to "\$snapshot",
     "room" to ROOM,
-    "ri" to "i1",
+    "ri" to ri,
     "se" to se,
     "at" to at,
     "d" to value(value),
@@ -83,10 +84,10 @@ fun snapshot(
     "gap" to true.takeIf { gap },
 )
 
-fun changed(seq: Int, value: Int, se: String = "e1", h: Long? = null) = json(
+fun changed(seq: Int, value: Int, se: String = "e1", h: Long? = null, ri: String = "i1") = json(
     "t" to "changed",
     "room" to ROOM,
-    "ri" to "i1",
+    "ri" to ri,
     "se" to se,
     "seq" to seq,
     "h" to h,

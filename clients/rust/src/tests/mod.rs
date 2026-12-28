@@ -10,6 +10,7 @@ mod mqtt;
 mod network;
 mod ordering;
 mod pause;
+mod refused;
 mod rooms;
 mod scripted;
 mod slow_app;

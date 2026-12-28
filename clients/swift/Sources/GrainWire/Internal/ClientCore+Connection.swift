@@ -172,6 +172,11 @@ extension ClientCore {
 
         // The back-off is not started again here: this connection has not shown yet that it lasts.
         connectedAt = now
+        // Replies to what was sent before are lost with the last connection, but for those the gateway can still pass on.
+        for request in pending.values {
+            request.awaited = 0
+            request.giveUpAt = nil
+        }
         // From the first connection that offers it, the channel is one of the rooms the client follows.
         let userRoom = userRoom.value(on: self)
         if userChannelOffered { rooms[userRoom.key] = userRoom }

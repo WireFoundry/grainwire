@@ -21,7 +21,7 @@ import java.io.File
 /** The ordering traces that every client's tests run (docs/client-conformance.md says how to read them). */
 class OrderingTracesTest {
     @ParameterizedTest
-    @CsvSource("stream.json, 22", "history.json, 15", "handler-queue.json, 7", "random.json, 300")
+    @CsvSource("stream.json, 27", "history.json, 15", "handler-queue.json, 7", "random.json, 300")
     fun `C33 every ordering trace gives the app what it says`(file: String, count: Int) {
         val traces = Json.parseToJsonElement(File(DIRECTORY, file).readText()).jsonObject.getValue("traces").jsonArray
         assertEquals(count, traces.size)
@@ -87,7 +87,7 @@ class OrderingTracesTest {
                 return engine.confirmResynced(it.text("ri"), it.text("se"), it.number("at"), ms)
             }
             if ("inSync" in step) return engine.confirmInSync(ms)
-            if ("joined" in step) return emptyList<OrderingAction>().also { engine.expectBaseline(ms) }
+            if ("joined" in step) return emptyList<OrderingAction>().also { engine.expectBaseline(step.text("ri"), ms) }
             step.number("notGiven")?.let { from -> return emptyList<OrderingAction>().also { engine.historyNotGiven(from) } }
             ticked = ms
             return tick(ms)

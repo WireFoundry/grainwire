@@ -59,6 +59,10 @@ type roomCore struct {
 	placeLost    bool
 	readyWaiters []*readyWaiter
 
+	// The incarnation of the room this client is in, as the server last said with a reply or a snapshot. The engine is behind
+	// it while the snapshot of a room that was created anew is on its way, or lost.
+	incarnation string
+
 	// The rejoin that is under way: what to call when it is over.
 	isRejoining   bool
 	rejoinWaiters []func()
@@ -142,11 +146,10 @@ func (r *roomCore) request(ctx context.Context, name string, data any) (json.Raw
 		return nil, err
 	}
 	over := make(chan outcome, 1)
+	ri := r.engine.stream.ri
 	request := r.client.request(commandRequest, r.key, "cmd/"+name, r.client.options.RequestTimeout,
-		requestBody{RI: r.engine.stream.ri, D: encoded}, func(result outcome) {
-			result.err = r.errorOf(result)
-			over <- result
-		})
+		requestBody{RI: ri, D: encoded}, func(result outcome) { over <- result },
+		func(refusal *replyMessage) { r.endIfGone(refusal, ri) })
 	r.client.Unlock()
 
 	var result outcome
@@ -161,7 +164,7 @@ func (r *roomCore) request(ctx context.Context, name string, data any) (json.Raw
 	if result.err != nil {
 		return nil, result.err
 	}
-	return result.reply.data, nil
+	return result.reply.data, result.reply.err()
 }
 
 func (r *roomCore) send(name string, data any) error {
@@ -211,7 +214,7 @@ func (r *roomCore) leave(ctx context.Context) error {
 	}
 	over := make(chan struct{})
 	// Whatever the outcome: the connection may be gone, and the seat goes with the grace period then.
-	r.client.request(leaveRequest, r.key, "sys/leave", leaveTimeout, requestBody{}, func(outcome) { close(over) })
+	r.client.request(leaveRequest, r.key, "sys/leave", leaveTimeout, requestBody{}, func(outcome) { close(over) }, nil)
 	r.client.Unlock()
 	return wait(ctx, over)
 }
@@ -350,7 +353,12 @@ func (r *roomCore) readPage(call *historyCall, over func()) {
 
 	call.request = r.client.request(commandRequest, r.key, "sys/history", r.client.options.RequestTimeout,
 		requestBody{RI: ri, Before: before, Limit: call.asked.Limit}, func(result outcome) {
-			if err := r.errorOf(result); err != nil {
+			err := result.err
+			if err == nil {
+				err = result.reply.err()
+				r.endIfGone(result.reply, ri)
+			}
+			if err != nil {
 				call.result <- historyResult{err: err}
 				over()
 				return
@@ -371,23 +379,26 @@ func (r *roomCore) readPage(call *historyCall, over func()) {
 			}
 			call.result <- historyResult{page: page}
 			over()
-		})
+		}, nil)
 }
 
-// errorOf is the error a command ended with, if any. Some also mean that the room is gone.
-func (r *roomCore) errorOf(result outcome) error {
-	if result.err != nil {
-		return result.err
+// endIfGone closes the room when the reply to a command for the incarnation ri says that it is gone.
+func (r *roomCore) endIfGone(reply *replyMessage, ri string) {
+	if reply.status != "error" {
+		return
 	}
-	if result.reply.status == "error" {
-		switch result.reply.code {
-		case "room-not-found", "stale-room":
+	switch reply.code {
+	case "room-not-found":
+		r.close(ClosedInfo{Reason: ReasonLost}, true)
+	case "stale-room":
+		// A command can wait while its room is created anew. The reply then speaks of a room this client has left behind, and
+		// not of the one it is in. The snapshot of that one may be on its way still, or lost.
+		if ri == r.incarnation {
 			r.close(ClosedInfo{Reason: ReasonLost}, true)
-		case "not-member":
-			r.close(ClosedInfo{Reason: ReasonRemoved}, true)
 		}
+	case "not-member":
+		r.close(ClosedInfo{Reason: ReasonRemoved}, true)
 	}
-	return result.reply.err()
 }
 
 func (r *roomCore) requireOpen() error {
@@ -457,21 +468,29 @@ func (r *roomCore) removeHandlers() {
 
 // Joining
 
-// joined is for when the server has accepted a join.
-func (r *roomCore) joined() {
+// joined is for when the server has accepted a join, to the incarnation ri of the room when its reply names one.
+func (r *roomCore) joined(ri string) {
 	client := r.client
 	r.isAttached = true
 	r.placeLost = false
 	r.joinedOnce = true
 	r.rejoinDelay = client.options.ReconnectDelay
 	r.willRejoin = false
-	r.engine.expectBaseline(client.now())
+	r.isIn(ri)
+	r.engine.expectBaseline(client.now(), ri)
 	r.watchEngine()
 	// What waited for the room goes out now, under its original command ids.
 	client.sendWaitingCommands(r.key)
 	if r.syncOnceJoined {
 		r.syncOnceJoined = false
 		r.sync(false)
+	}
+}
+
+// isIn takes the incarnation from a reply that came with a snapshot, when it names one.
+func (r *roomCore) isIn(ri string) {
+	if ri != "" {
+		r.incarnation = ri
 	}
 }
 
@@ -557,7 +576,7 @@ func (r *roomCore) rejoin(done func()) {
 		for _, waiter := range waiters {
 			call(waiter)
 		}
-	})
+	}, nil)
 }
 
 func call(done func()) {
@@ -576,13 +595,14 @@ func (r *roomCore) rejoinAnswered(result outcome) {
 		// No reply in time. If the connection is gone, the reconnect joins again; if it is up, the room tries again later.
 		r.rejoinLater()
 	case reply.status == "ok":
-		r.joined()
+		r.joined(reply.stream.ri)
 	case reply.code == "room-not-found":
 		r.close(ClosedInfo{Reason: ReasonLost}, true)
-	case reply.status == "rejected" || reply.code == "not-member":
+	case (reply.status == "rejected" && !isPassingLimit(reply)) || reply.code == "not-member":
 		r.close(ClosedInfo{Reason: ReasonRemoved, Message: reply.reason}, true)
 	default:
-		// "unavailable" and the like: the room could not be reached just now (a silo is recovering, say).
+		// "unavailable" and the like: the room could not be reached just now (a silo is recovering, say), or the client
+		// joined too many rooms at once for the gateway's limit.
 		r.rejoinLater()
 	}
 }
@@ -689,6 +709,10 @@ func (r *roomCore) show(applied *appliedSnapshot) {
 	// Pages of history asked for without a position end before what the app has been given: after a first snapshot, a new
 	// incarnation or a gap, that is where this snapshot's events begin.
 	if r.pageIncarnation != applied.ri || applied.historyGap {
+		// Not for the incarnation the app is shown already: a late snapshot of it does not say where the client is.
+		if r.pageIncarnation != applied.ri {
+			r.incarnation = applied.ri
+		}
 		r.pageResets++
 		r.pageIncarnation = applied.ri
 		r.pageBefore = applied.h + 1
@@ -906,7 +930,7 @@ func (r *roomCore) sync(fresh bool) <-chan struct{} {
 		if r.isSkipping {
 			r.startSkipping()
 		}
-	})
+	}, nil)
 	return over
 }
 
@@ -916,6 +940,7 @@ func (r *roomCore) syncAnswered(reply *replyMessage) {
 	case reply.status == "ok" && reply.code == "in-sync":
 		r.apply(r.engine.confirmInSync(now))
 	case reply.status == "ok" && reply.code == "resynced":
+		r.isIn(reply.stream.ri)
 		r.apply(r.engine.confirmResynced(reply.stream, reply.at, now))
 	case reply.code == "room-not-found":
 		r.close(ClosedInfo{Reason: ReasonLost}, true)

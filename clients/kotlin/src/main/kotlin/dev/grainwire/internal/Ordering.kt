@@ -73,6 +73,9 @@ internal class OrderingEngine(private val options: OrderingOptions, now: Long) {
     private var se: String? = null
     private var position = 0L
     private var waitingSince: Long? = null
+
+    /** The incarnation the server said the client is in now, while no snapshot of it has arrived. */
+    private var expected: String? = null
     private var lastSyncAt = NEVER
     private var lastActivityAt = now
 
@@ -118,9 +121,13 @@ internal class OrderingEngine(private val options: OrderingOptions, now: Long) {
         notGivenFrom = min(from, notGivenFrom ?: from)
     }
 
-    /** Call when a snapshot should have arrived (after a successful join) but may have been lost. */
-    fun expectBaseline(now: Long) {
-        if (!ready) waitingSince = waitingSince ?: now
+    /**
+     * Call when a snapshot should have arrived (after a successful join) but may have been lost. [ri] is the incarnation the
+     * server says the client is in now, if it named one: a client that follows another one has no baseline of it yet.
+     */
+    fun expectBaseline(ri: String?, now: Long) {
+        if (ri != null) expected = ri.takeIf { it != this.ri }
+        if (ready) updateWaiting(now) else waitingSince = waitingSince ?: now
     }
 
     fun receiveSnapshot(snapshot: SnapshotMessage, now: Long): List<OrderingAction> {
@@ -165,7 +172,7 @@ internal class OrderingEngine(private val options: OrderingOptions, now: Long) {
         if (event.seq == position + 1) {
             advanceTo(event)
             if (buffer.isEmpty()) {
-                waitingSince = null
+                updateWaiting(now)
                 return listOf(ApplyEvent(event))
             }
 
@@ -187,6 +194,7 @@ internal class OrderingEngine(private val options: OrderingOptions, now: Long) {
      */
     fun confirmInSync(now: Long): List<OrderingAction> {
         lastActivityAt = now
+        expected = null
 
         // Anything held from another epoch or incarnation is stale, because the server just confirmed which stream is
         // current. Keeping it would make the client ask for a sync again and again. Later events of this stream were sent
@@ -214,14 +222,17 @@ internal class OrderingEngine(private val options: OrderingOptions, now: Long) {
      * The server answered a sync with "resynced": just before, it sent a snapshot of the stream that is current, and the
      * reply says which one ([ri], [se], [at]; null where the reply has none). If that very snapshot was refused because it
      * belongs to a stream the client had left, the client was wrong about which of the two streams is over (it had
-     * followed a late snapshot of an epoch it had never seen), and the snapshot is applied after all.
+     * followed a late snapshot of an epoch it had never seen), and the snapshot is applied after all. A snapshot of an
+     * incarnation the client does not follow yet was lost: the client asks for it again soon.
      */
     fun confirmResynced(ri: String?, se: String?, at: Long?, now: Long): List<OrderingAction> {
         // That a refused snapshot arrived after the sync was sent does not make it the answer: the answer can be lost, and
         // a late snapshot of the stream that really is over can arrive in its place. So it has to be the snapshot the reply
         // names, and a reply that names none (an older server) overrides nothing. Only the last snapshot to arrive is kept.
+        expectBaseline(ri, now)
         val refused = refused
         if (refused == null || refused.ri != ri || refused.se != se || refused.at != at) return emptyList()
+
         if (couldHideKeptEvents(refused)) {
             // The sync named no place, since the client has seen no kept event. The next one does, and tick sends it.
             held = refused
@@ -288,6 +299,7 @@ internal class OrderingEngine(private val options: OrderingOptions, now: Long) {
 
         retired.remove(stream)
         refused = null
+        if (snapshot.ri == expected) expected = null
         ri = snapshot.ri
         se = snapshot.se
         position = snapshot.at
@@ -332,7 +344,7 @@ internal class OrderingEngine(private val options: OrderingOptions, now: Long) {
     }
 
     private fun updateWaiting(now: Long) {
-        waitingSince = if (buffer.isEmpty()) null else waitingSince ?: now
+        waitingSince = if (buffer.isEmpty() && expected == null) null else waitingSince ?: now
     }
 
     private companion object {

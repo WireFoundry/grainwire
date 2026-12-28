@@ -378,6 +378,9 @@ func Test_every_error_says_what_happened(t *testing.T) {
 		"the room is closed (kicked)":                             &RoomClosedError{ReasonKicked},
 		"the outcome of the request is unknown: no reply arrived": &OutcomeUnknownError{},
 		"the outcome of the request is unknown: context canceled": &OutcomeUnknownError{cause: context.Canceled},
+		"the outcome of the request is unknown: only some of its copies were refused": &OutcomeUnknownError{
+			Refusal: &RejectedError{Code: "nope"},
+		},
 	} {
 		equal(t, "error", err.Error(), "grainwire: "+want)
 	}

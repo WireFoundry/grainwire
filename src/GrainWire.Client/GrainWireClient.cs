@@ -19,6 +19,10 @@ public sealed class GrainWireClient : IAsyncDisposable
     private static readonly TimeSpan s_tickInterval = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan s_housekeepingTimeout = TimeSpan.FromSeconds(5);
 
+    // How long a command of which one copy was refused waits for the reply to a copy that was sent on an earlier connection.
+    // A gateway passes such a reply on to the connection after it, but only when it still can.
+    private static readonly TimeSpan s_lateReplyWait = TimeSpan.FromSeconds(3);
+
     // Guarded by Gate. Methods named ...Locked expect the caller to hold it. Nothing is awaited and no app code is
     // called while it is held: handlers go through Callbacks, which runs them after the lock is released.
     private readonly Dictionary<string, Room> _rooms = new(StringComparer.Ordinal);
@@ -299,7 +303,7 @@ public sealed class GrainWireClient : IAsyncDisposable
             {
                 // The server may have the command: "not sent" would invite the app to send it again under another id.
                 bool mayHaveRun = pending.Kind == RequestKind.Command && pending.MayHaveArrived;
-                SettleLocked(pending, null, mayHaveRun ? new OutcomeUnknownException(pending.CommandId) : error);
+                SettleLocked(pending, null, mayHaveRun ? OutcomeUnknown(pending) : error);
             }
 
             foreach (Room room in _rooms.Values.ToArray())
@@ -335,6 +339,14 @@ public sealed class GrainWireClient : IAsyncDisposable
         _ => new RoomException(reply.Code ?? "error", reply.Reason),
     };
 
+    /// <summary>The error of a request that may have run. It carries the refusal of one of its copies, if there was any.</summary>
+    private static OutcomeUnknownException OutcomeUnknown(PendingRequest pending) =>
+        pending.Refusal is { } refusal ? new OutcomeUnknownException(pending.CommandId, ToException(refusal)!) : new OutcomeUnknownException(pending.CommandId);
+
+    /// <summary>True for a refusal because of a limit that passes. The gateway did nothing with the request.</summary>
+    internal static bool IsPassingLimit(ReplyEnvelope reply) =>
+        reply is { Status: ReplyStatus.Rejected, Code: Wire.RateLimited or Wire.TooManyRequests };
+
     internal void ForgetLocked(Room room)
     {
         if (_rooms.TryGetValue(room.Key, out Room? known) && ReferenceEquals(known, room))
@@ -360,9 +372,10 @@ public sealed class GrainWireClient : IAsyncDisposable
     /// or with the reason there is none. That can be before this returns: a request the connection will never take
     /// is settled at once with a <see cref="NotSentException"/>. Returns null, without calling it, when the request
     /// cannot be sent because there is no connection. A command names the room it is sent through in
-    /// <paramref name="room"/>, and is held back until that room is joined.
+    /// <paramref name="room"/>, and is held back until that room is joined. For <paramref name="refused"/>, see
+    /// <see cref="PendingRequest.Refused"/>.
     /// </summary>
-    internal PendingRequest? RequestLocked(RequestKind kind, string roomKey, string path, Func<string, byte[]> payload, TimeSpan? timeout, Action<ReplyEnvelope?, Exception?> settled, Room? room = null)
+    internal PendingRequest? RequestLocked(RequestKind kind, string roomKey, string path, Func<string, byte[]> payload, TimeSpan? timeout, Action<ReplyEnvelope?, Exception?> settled, Room? room = null, Action<ReplyEnvelope>? refused = null)
     {
         // A join may be registered while the connection is down: it is sent once the connection is back.
         if (_disposed || (_state != ConnectionState.Connected && kind != RequestKind.Join))
@@ -377,6 +390,7 @@ public sealed class GrainWireClient : IAsyncDisposable
         PendingRequest pending = new(commandId, kind, roomKey, Wire.RoomTopic(roomKey, path), payload(commandId), deadline, settled)
         {
             Room = room,
+            Refused = refused,
             ExpiresAt = Later(Options.TimeOfDay.GetUtcNow(), patience),
         };
         _pending.Add(commandId, pending);
@@ -529,8 +543,8 @@ public sealed class GrainWireClient : IAsyncDisposable
             // The snapshot can be lost. If it is, the room asks for one with a sync (see OrderingEngine.ExpectBaseline);
             // this waits for whichever arrives.
             long now = Now;
-            room.JoinedLocked(now);
-            room.WhenReadyLocked(now + (long)Options.RequestTimeout.TotalMilliseconds, reply!.CommandId ?? string.Empty, notReady =>
+            room.JoinedLocked(reply!.Incarnation, now);
+            room.WhenReadyLocked(now + (long)Options.RequestTimeout.TotalMilliseconds, reply.CommandId ?? string.Empty, notReady =>
             {
                 if (notReady is null)
                 {
@@ -729,6 +743,15 @@ public sealed class GrainWireClient : IAsyncDisposable
 
                 _connectedAt = Now;
                 _reconnecting = false;
+
+                // Replies to what was sent before are lost with the last connection, but for those the gateway can still
+                // pass on.
+                foreach (PendingRequest pending in _pending.Values)
+                {
+                    pending.Awaited = 0;
+                    pending.GiveUpAt = null;
+                }
+
                 SetStateLocked(ConnectionState.Connected);
                 ResumeLocked();
             }
@@ -913,7 +936,7 @@ public sealed class GrainWireClient : IAsyncDisposable
         {
             foreach (PendingRequest pending in _pending.Values.Where(pending => pending.Kind == RequestKind.Join && pending.RoomKey == _userRoom.Key).ToArray())
             {
-                SettleLocked(pending, null, new OutcomeUnknownException(pending.CommandId));
+                AbandonLocked(pending);
             }
         }
 
@@ -952,7 +975,7 @@ public sealed class GrainWireClient : IAsyncDisposable
         foreach (PendingRequest pending in _pending.Values.ToArray())
         {
             if (pending.Kind == RequestKind.Command && !ReferenceEquals(pending.SentOn, _mqtt)
-                && (roomKey is null || pending.RoomKey == roomKey) && !WaitsForRoomLocked(pending))
+                && (roomKey is null || pending.RoomKey == roomKey) && !WaitsLocked(pending))
             {
                 PublishLocked(pending);
             }
@@ -967,6 +990,9 @@ public sealed class GrainWireClient : IAsyncDisposable
     /// </summary>
     private bool WaitsForRoomLocked(PendingRequest pending) =>
         pending.Room is { TakesCommandsLocked: false } room && _rooms.TryGetValue(room.Key, out Room? known) && ReferenceEquals(known, room);
+
+    /// <summary>True for a request that is not to be sent again just now.</summary>
+    private bool WaitsLocked(PendingRequest pending) => pending.IsHeld || WaitsForRoomLocked(pending);
 
     private void SetStateLocked(ConnectionState state)
     {
@@ -1014,7 +1040,7 @@ public sealed class GrainWireClient : IAsyncDisposable
         long now = Now;
         if (pending.IsOverdue(now, Options.TimeOfDay.GetUtcNow()))
         {
-            SettleLocked(pending, null, new OutcomeUnknownException(pending.CommandId));
+            AbandonLocked(pending);
             return;
         }
 
@@ -1029,6 +1055,8 @@ public sealed class GrainWireClient : IAsyncDisposable
             }
 
             pending.MayHaveArrived = true;
+            pending.Copies++;
+            pending.Awaited++;
             pending.SentOn = _mqtt;
             return;
         }
@@ -1074,26 +1102,75 @@ public sealed class GrainWireClient : IAsyncDisposable
             return;
         }
 
-        if (reply.Status == ReplyStatus.Error && pending.Kind == RequestKind.Command)
+        if (reply.Status == ReplyStatus.Ok)
         {
-            // The room could not be reached: the outcome is unknown, so keep the request and let the retry timer re-send it.
-            if (reply.Code == Wire.Unavailable)
-            {
-                return;
-            }
-
-            // This gateway does not know the connection is in the room (it reconnected elsewhere): join again, then
-            // re-send. If the join fails for now, the room tries again later and sends its commands once it is back.
-            if (reply.Code == Wire.NotJoined && _rooms.TryGetValue(pending.RoomKey, out Room? room))
-            {
-                pending.SentOn = null;
-                room.NotJoinedLocked();
-                return;
-            }
+            SettleLocked(pending, reply, null);
+            return;
         }
 
-        SettleLocked(pending, reply, null);
+        // A reply does not say which copy it answers, so what counts is how many copies are left that may have run.
+        pending.Awaited = Math.Max(0, pending.Awaited - 1);
+        pending.GiveUpAt = null;
+        bool isCommandError = reply.Status == ReplyStatus.Error && pending.Kind == RequestKind.Command;
+        if (isCommandError && reply.Code == Wire.Unavailable)
+        {
+            // The room could not be reached. This copy may have run or may run yet, so the retry timer sends the request
+            // again.
+            return;
+        }
+
+        pending.Copies--;
+        if (isCommandError && reply.Code == Wire.NotJoined && _rooms.TryGetValue(pending.RoomKey, out Room? room))
+        {
+            // This gateway does not know the connection is in the room (it reconnected elsewhere): join again, then
+            // re-send. If the join fails for now, the room tries again later and sends its commands once it is back.
+            pending.SentOn = null;
+            SettleIfRefusedLocked(pending);
+            room.NotJoinedLocked();
+        }
+        else if (IsPassingLimit(reply) && (pending.Copies > 0 || pending.Refusal is not null))
+        {
+            // Nothing was done with this copy. An earlier one may have arrived, so this is no answer to the request: the
+            // retry timer sends it again, unless another copy was refused.
+            SettleIfRefusedLocked(pending);
+        }
+        else if (pending.Refused is null)
+        {
+            SettleLocked(pending, reply, null);
+        }
+        else
+        {
+            // Another copy may be running still, a save that takes longer than the retry interval say, and only a command
+            // that succeeded is remembered: the refusal of one copy says nothing of the others.
+            pending.Refusal = reply;
+            pending.Refused(reply);
+            SettleIfRefusedLocked(pending);
+        }
     }
+
+    /// <summary>
+    /// Ends a command once every copy of it has been refused: only then is it certain that nothing changed. One that only
+    /// waits for copies of earlier connections is given up soon.
+    /// </summary>
+    private void SettleIfRefusedLocked(PendingRequest pending)
+    {
+        if (pending.Refusal is null)
+        {
+            return;
+        }
+
+        if (pending.Copies <= 0)
+        {
+            SettleLocked(pending, pending.Refusal, null);
+        }
+        else if (pending.Awaited == 0)
+        {
+            pending.GiveUpAt = Now + (long)s_lateReplyWait.TotalMilliseconds;
+        }
+    }
+
+    /// <summary>Stops waiting for a request that may have reached the server.</summary>
+    private void AbandonLocked(PendingRequest pending) => SettleLocked(pending, null, OutcomeUnknown(pending));
 
     /// <summary>The moment <paramref name="patience"/> from now, or the last one there is when that is too far away.</summary>
     private static DateTimeOffset Later(DateTimeOffset now, TimeSpan patience) =>
@@ -1106,7 +1183,7 @@ public sealed class GrainWireClient : IAsyncDisposable
             return;
         }
 
-        pending.Settled(reply, reply is null ? error ?? new OutcomeUnknownException(pending.CommandId) : null);
+        pending.Settled(reply, reply is null ? error ?? OutcomeUnknown(pending) : null);
     }
 
     private async Task TickLoopAsync()
@@ -1152,9 +1229,9 @@ public sealed class GrainWireClient : IAsyncDisposable
 
             if (pending.IsOverdue(now, timeOfDay))
             {
-                SettleLocked(pending, null, new OutcomeUnknownException(pending.CommandId));
+                AbandonLocked(pending);
             }
-            else if (_state == ConnectionState.Connected && now - pending.LastSentAt >= retryAfter && !WaitsForRoomLocked(pending))
+            else if (_state == ConnectionState.Connected && now - pending.LastSentAt >= retryAfter && !WaitsLocked(pending))
             {
                 PublishLocked(pending);
             }

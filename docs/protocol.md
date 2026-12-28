@@ -212,7 +212,7 @@ leaves the oldest events of `missed` out until the snapshot fits, and sets `gap`
 | Field | Meaning |
 |---|---|
 | `cmd` | The command id of the request. |
-| `status` | `ok`: done and committed. `rejected`: refused, nothing changed. `error`: could not be processed, nothing changed. |
+| `status` | `ok`: done and committed. `rejected`: refused, nothing changed. `error`: could not be processed, nothing changed. Of a request that was sent more than once, `rejected` and `error` speak of one copy only (section 6). |
 | `code` | Machine-readable detail (table below). |
 | `reason` | Human-readable text, when there is one. |
 | `se`, `at` | Present when a snapshot was sent just before this reply (a join, or a sync answered `resynced`): the `se` and `at` of that snapshot. The snapshot can be lost on the way while the reply arrives, so this is how a client tells which snapshot the reply speaks of. |
@@ -288,7 +288,8 @@ that arrives after the join would end the new membership.
 3. An event with a different `se`, or before any snapshot: buffer it and wait for a snapshot (publish
    `sys/sync` if none arrives).
 4. A message with a different `ri`, a `$closed`, or a `room-not-found` / `not-member` reply:
-   the room is gone for this client.
+   the room is gone for this client. So it is after a `stale-room` reply to a command for the
+   incarnation the client is in (below), and only then.
 
 **Idle sync.** If a joined room has been silent for the sync interval (default 15 s), publish
 `sys/sync` with `ri`, `se` and `seq`. The server answers `in-sync` or sends a snapshot. This is
@@ -302,6 +303,27 @@ sending, since timers stand still while a device sleeps and the server remembers
 minutes (section 6). A command with `noreply` cannot be tried again, so it is not sent at all before
 the room's join has been accepted: tell the app at once. The snapshot, which comes before the reply,
 shows that the join was accepted.
+
+**A room that was created again.** While a client is away, or a command waits, its room can be closed
+and created again under the same id. The client is then in the incarnation that the `ri` of the last `ok`
+to its join names, or of the last `resynced`, or of a snapshot of another incarnation that it has applied
+since. That holds from the reply on, also while the snapshot of the new room is on its way, or lost.
+
+- A `stale-room` reply says that the incarnation the *command* named is over. Compare the `ri` of that
+  command with the incarnation the client is in. When they are the same, the room is gone for this
+  client. When they differ, the command was one for the room before it: tell the app what became of the
+  command, and stay in the room.
+- When the reply to a join or a sync names another incarnation than the one the client follows, and its
+  snapshot has not arrived, publish `sys/sync` after the wait of rule 2, and again until the
+  snapshot is there, as after a first join. Do not leave it to the idle sync. A late snapshot or event of
+  the room before can still arrive meanwhile. It changes nothing about this: stop asking only when a
+  snapshot of the incarnation the server named is there, or when a later reply to a join or a sync says
+  that the client is in the one it follows.
+
+**A limit that passes.** `rate-limited` and `too-many-requests` say that the gateway did nothing with a
+request, and nothing about the room. When a join of a room the client is a member of gets one, after a
+reconnect with many rooms say, the room is not gone: publish the join again a little later, and later
+each time, as after `unavailable`. For any other request see section 6.
 
 A connection the server closed with `0xA0` (section 1) is a planned end: reconnect after the
 shortest delay, with credentials asked for anew, whatever the back-off had reached. The `0xA0` may
@@ -376,6 +398,31 @@ or an event sent to them alone. That includes broadcasts kept before they joined
   `cmd`, and report the outcome unknown when the request times out.
 - If no reply arrives in time, the outcome is **unknown**, not "rejected". Sync to learn the state.
 - Only successful commands are recorded. A retried rejected command is simply evaluated again.
+- **A refusal speaks of one copy.** A command that was sent more than once gets a reply for each copy,
+  on the connection that copy was sent on. When that one has ended, the gateway passes the reply on to the
+  client's new connection, if there is one by then with the same client id, player and format. A reply does not
+  say which copy it answers. Since only a success is recorded, `rejected` or `error` for one copy says nothing
+  of the others: an earlier one may have run, with its reply lost, or may be running still, in a save that
+  takes longer than the retry interval. So count the copies that may have run:
+  - A command that was sent once and is refused changed nothing. Report the refusal.
+  - When it was sent more than once, wait for the replies to the other copies sent on this connection, and
+    send no more meanwhile. An `ok` is the outcome. The refusal is the outcome once every copy was refused.
+  - Otherwise the outcome is **unknown**: when the time is up, when the client is closed, and soon when only
+    copies sent on earlier connections have no reply yet. Such a reply is usually lost, but it may be one the
+    gateway still passes on, so wait a few seconds for it: 3 in the clients of this repository. Tell the app the
+    refusal beside the unknown outcome.
+  - When the connection ends while you wait, send the command again on the next one, as any other command that
+    has no outcome yet, and go by the replies there. The copies from before still count as ones that may have run.
+  - With `not-joined`, `rate-limited` and `too-many-requests` the server did nothing with that copy. It counts
+    as one that was never sent, whether its reply comes before the refusal of another copy or after it. With
+    `unavailable` the copy may have run, and the command is sent again.
+  - What a refusal says about the room (`room-not-found`, `not-member`, `stale-room`) holds at once. The command
+    still waits for its own outcome.
+- After `rate-limited` or `too-many-requests`, a request of which an earlier copy may have arrived is sent again,
+  after the retry interval, until its time is up: a join, whose first copy may have been accepted, as well as
+  a command. Not so a command of which another copy was refused for another reason: the rules above hold for
+  it. A request that was sent once has failed, and changed nothing.
+- A join, a leave, a sync and a page of history take the first other refusal as their answer.
 
 ## 7. Guarantees
 

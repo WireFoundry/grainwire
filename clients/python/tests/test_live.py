@@ -749,7 +749,7 @@ async def test_gets_the_private_events_kept_for_it_alone_after_a_reconnect_and_i
         "the room is created again and its first snapshot is lost",
     ],
 )
-async def test_reports_an_unknown_outcome_when_a_command_ran_and_only_its_second_copy_was_refused(
+async def test_C44_reports_an_unknown_outcome_when_a_command_ran_and_only_its_second_copy_was_refused(
     server: LiveServer, what: str
 ) -> None:
     async with running(server) as app:

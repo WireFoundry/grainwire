@@ -374,20 +374,14 @@ class RoomCore:
         self._joined_once = True
         self._rejoin_delay = client.settings.reconnect_delay
         self._next_rejoin_at = None
-        self._expect_baseline(ri)
+        self._incarnation = ri or self._incarnation
+        self._engine.expect_baseline(client.now(), ri)
+        self._watch_engine()
         # What waited for the room goes out now, under its original command ids.
         client.send_waiting_commands(self.key)
         if self._sync_once_joined:
             self._sync_once_joined = False
             self.sync()
-
-    def _expect_baseline(self, ri: str | None) -> None:
-        """The server has just sent a snapshot of the incarnation ``ri``. If it does not arrive, the room asks for one
-        soon."""
-        if ri is not None:
-            self._incarnation = ri
-        self._engine.expect_baseline(self._client.now(), ri)
-        self._watch_engine()
 
     def when_ready(self, command_id: str, done: Callable[[GrainWireError | None], None]) -> None:
         """Calls ``done`` once the first snapshot has been processed: with None, with a ``RoomClosedError`` when the
@@ -748,8 +742,8 @@ class RoomCore:
         if reply.status == "ok" and reply.code == "in-sync":
             self._apply(self._engine.confirm_in_sync(now))
         elif reply.status == "ok" and reply.code == "resynced":
+            self._incarnation = reply.ri or self._incarnation
             self._apply(self._engine.confirm_resynced(reply.ri, reply.se, reply.at, now))
-            self._expect_baseline(reply.ri)
         elif reply.code == "room-not-found":
             self.close(ClosedInfo(ClosedReason.LOST))
         elif reply.code == "not-member":

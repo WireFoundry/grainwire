@@ -128,6 +128,9 @@ final class ReplyMessage extends InboxMessage {
   static const ok = 'ok';
   static const rejected = 'rejected';
 
+  /// True for a refusal because of a limit that passes. The gateway did nothing with the request.
+  bool get isPassingLimit => status == rejected && (code == 'rate-limited' || code == 'too-many-requests');
+
   final String? cmd;
   final String status;
   final String? code;
