@@ -142,9 +142,11 @@ cross a network that way. To let others in:
   in one of them at most.
 - **A limit for each address.** `Nightjar__MaxConnectionsPerAddress` (50 unless set) keeps one visitor from taking all the
   places: so many connections at once, twice as many in one go, and then so many new ones a minute. Players behind one
-  router share an address. Behind a proxy every visitor seems to have the proxy's address, so the proxy has to send
-  `X-Forwarded-For`, and `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` makes the server believe it. Set that only where
-  nobody reaches the server past the proxy.
+  router share an address, and an IPv6 address stands for its /56 network, which is what a home commonly has. This does
+  not stop someone with many addresses, such as a whole /48 network: they can fill the server, though not its memory.
+  Behind a proxy every visitor seems to have the proxy's address, so the proxy has to send `X-Forwarded-For`, and
+  `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` makes the server believe it. Set that only where nobody reaches the server
+  past the proxy.
 - **A small machine is enough.** With 200 heists at once, a container with one CPU and 512 MB used about 180 MB.
 
 ### On a server of your own

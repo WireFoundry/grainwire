@@ -1,9 +1,5 @@
-﻿using System.Net;
-using System.Net.Sockets;
-using System.Threading.RateLimiting;
-using GrainWire;
+﻿using GrainWire;
 using GrainWire.Server;
-using Microsoft.AspNetCore.RateLimiting;
 using NightjarSample.Server.Heist;
 
 namespace NightjarSample.Server;
@@ -55,36 +51,12 @@ public static class NightjarServerHost
             gateway.MaxTotalOutgoingBytes = config.GetValue("Nightjar:MaxTotalOutgoingBytes", 64L * 1024 * 1024);
         });
 
-        // One visitor with a thousand secrets would take every place. A connection is one long request, so a limit on
-        // requests at once is a limit on connections. The second limit is for who comes and goes: a heist stays for the
-        // grace period after its players. Nobody waits for a place: a visitor beyond a limit is refused.
         int perAddress = config.GetValue("Nightjar:MaxConnectionsPerAddress", 50);
+        ArgumentOutOfRangeException.ThrowIfLessThan(perAddress, 1, "Nightjar:MaxConnectionsPerAddress");
         builder.Services.AddRateLimiter(limiter =>
         {
             limiter.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-            limiter.AddPolicy(PerAddress, context => RateLimitPartition.Get(
-                NetworkOf(context.Connection.RemoteIpAddress),
-                _ => RateLimiter.CreateChained(
-                    new ConcurrencyLimiter(new ConcurrencyLimiterOptions { PermitLimit = perAddress, QueueLimit = 0 }),
-                    new TokenBucketRateLimiter(new TokenBucketRateLimiterOptions
-                    {
-                        TokenLimit = 2 * perAddress,
-                        TokensPerPeriod = perAddress,
-                        ReplenishmentPeriod = TimeSpan.FromMinutes(1),
-                        QueueLimit = 0,
-                    }))));
-
-            // The gateway counts a connection once it knows the player. This counts every open one, from all addresses
-            // together, so that those who never say who they are cannot fill the memory. The spare ones are for
-            // players whom the gateway tells that the server is full.
-            limiter.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, bool>(context =>
-                context.GetEndpoint()?.Metadata.GetMetadata<EnableRateLimitingAttribute>() is null
-                    ? RateLimitPartition.GetNoLimiter(false)
-                    : RateLimitPartition.GetConcurrencyLimiter(true, _ => new ConcurrencyLimiterOptions
-                    {
-                        PermitLimit = maxConnections + SpareConnections,
-                        QueueLimit = 0,
-                    }));
+            limiter.GlobalLimiter = ConnectionLimits.Create(maxConnections, perAddress);
         });
 
         WebApplication app = builder.Build();
@@ -99,7 +71,7 @@ public static class NightjarServerHost
             OnPrepareResponse = file => file.Context.Response.Headers.CacheControl = "no-cache",
         });
         app.UseRateLimiter();
-        app.MapGrainWire(endpoint => endpoint.RequireRateLimiting(PerAddress));
+        app.MapGrainWire(endpoint => endpoint.WithMetadata(ConnectionLimits.Applies));
         if (!app.Environment.WebRootFileProvider.GetFileInfo("index.html").Exists)
         {
             // A fresh clone has no page yet, and an empty browser window does not say so.
@@ -108,36 +80,6 @@ public static class NightjarServerHost
         }
 
         return app;
-    }
-
-    private const string PerAddress = "per-address";
-
-    /// <summary>How many connections may be open beyond <c>Nightjar:MaxConnections</c>, all without a player.</summary>
-    private const int SpareConnections = 100;
-
-    /// <summary>
-    /// What counts as one visitor: an IPv4 address, or the /64 network of an IPv6 address, all of which one household has.
-    /// </summary>
-    private static IPAddress NetworkOf(IPAddress? address)
-    {
-        if (address is null)
-        {
-            return IPAddress.None;
-        }
-
-        if (address.IsIPv4MappedToIPv6)
-        {
-            return address.MapToIPv4();
-        }
-
-        if (address.AddressFamily != AddressFamily.InterNetworkV6)
-        {
-            return address;
-        }
-
-        byte[] bytes = address.GetAddressBytes();
-        bytes.AsSpan(8).Clear();
-        return new IPAddress(bytes);
     }
 
     private const string NoPage = """

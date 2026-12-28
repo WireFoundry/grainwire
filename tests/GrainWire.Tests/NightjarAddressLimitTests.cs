@@ -2,6 +2,7 @@
 using System.Net.WebSockets;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
+using NightjarSample.Server;
 
 namespace GrainWire.Tests;
 
@@ -33,8 +34,39 @@ public sealed class NightjarAddressLimitTests(NightjarAddressLimitTests.ProxiedS
         using ClientWebSocket first = await OpenAsync("2001:db8:1:2::1");
         using ClientWebSocket second = await OpenAsync("2001:db8:1:2:aaaa::2");
 
-        Assert.Equal(HttpStatusCode.TooManyRequests, await RefusalOf("2001:db8:1:2:bbbb::3"));
-        using ClientWebSocket neighbour = await OpenAsync("2001:db8:1:3::1");
+        // A home has a /56 network, and so 256 of the /64 networks that its devices are in.
+        Assert.Equal(HttpStatusCode.TooManyRequests, await RefusalOf("2001:db8:1:ff::3"));
+        using ClientWebSocket neighbour = await OpenAsync("2001:db8:1:100::1");
+    }
+
+    [Fact]
+    public async Task An_address_leaves_no_timer_behind()
+    {
+        // A limiter with a timer of its own stays in memory for good once its address has gone quiet, unless somebody
+        // disposes it. Without one there is nothing to forget. The other tests of this process have timers too, but not
+        // as many as there are addresses here.
+        const int Addresses = 3000;
+        using HttpClient http = new();
+        long before = Timer.ActiveCount;
+        await Parallel.ForAsync(0, Addresses, async (i, cancel) =>
+        {
+            using HttpRequestMessage request = new(HttpMethod.Get, server.MqttUrl.Replace("ws://", "http://"));
+            request.Headers.Add("X-Forwarded-For", $"10.0.{i >> 8}.{i & 255}");
+            using HttpResponseMessage response = await http.SendAsync(request, cancel);
+            Assert.NotEqual(HttpStatusCode.TooManyRequests, response.StatusCode);
+        });
+
+        Assert.InRange(Timer.ActiveCount - before, long.MinValue, Addresses / 2);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-1")]
+    public void A_limit_that_lets_nobody_in_stops_the_server_from_starting(string limit)
+    {
+        ArgumentOutOfRangeException error = Assert.Throws<ArgumentOutOfRangeException>(() =>
+            NightjarServerHost.Build([$"--Nightjar:MaxConnectionsPerAddress={limit}"]));
+        Assert.Equal("Nightjar:MaxConnectionsPerAddress", error.ParamName);
     }
 
     [Fact]
