@@ -192,12 +192,12 @@ public sealed class ClientRefusalTests : IAsyncLifetime
         await _gateway.Next("cmd/add");
         await Reconnect(client);
         Published second = await _gateway.Next("cmd/add");
+        long refusedAt = Environment.TickCount64;
         await Refuse(client, second, code);
+        Assert.Equal(code, await UnknownAfter(adding, second));
 
         // The gateway can pass on a reply to the first copy.
-        await Task.Delay(5 * s_soon);
-        Assert.False(adding.IsCompleted);
-        Assert.Equal(code, await UnknownAfter(adding, second));
+        Assert.InRange(Environment.TickCount64 - refusedAt, 2900, long.MaxValue);
     }
 
     [Theory]
@@ -252,22 +252,38 @@ public sealed class ClientRefusalTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData("not-committed", "not-joined")]
-    [InlineData("not-committed", "rate-limited")]
-    [InlineData("rate-limited", "not-committed")]
-    public async Task C44_A_command_has_the_same_outcome_whichever_of_a_refusal_and_a_limit_comes_first(string first, string last)
+    [InlineData("not-joined", true)]
+    [InlineData("rate-limited", true)]
+    [InlineData("rate-limited", false)]
+    public async Task C44_A_command_has_the_same_outcome_whichever_of_a_refusal_and_a_limit_comes_first(string limit, bool refusalIsFirst)
     {
-        // The time between two copies is enough for the replies to come before the next one.
-        (GrainWireClient client, Room<Counter> room) = await Join(retryInterval: TimeSpan.FromSeconds(2));
+        (GrainWireClient client, Room<Counter> room) = await Join(retryInterval: s_soon);
         Task<int> adding = room.RequestAsync<int>("add");
         Published command = await _gateway.Next("cmd/add");
-        await Reconnect(client);
-        await _gateway.Next("cmd/add");
-        await _gateway.Next("cmd/add");
-        await Refuse(client, command, first);
-        await Refuse(client, command, last);
+        await _gateway.Disconnect(client.ClientId);
+        Published rejoin = await _gateway.Next("sys/join");
+        int answered = Copies(command);
+        await _gateway.Snapshot(client.ClientId, at: 0, value: 0);
+        await _gateway.Reply(client.ClientId, rejoin.CommandId, code: "joined");
+        await Until(() => Copies(command) >= answered + 2, "two copies on the new connection");
+        if (!refusalIsFirst)
+        {
+            await Refuse(client, command, limit);
+            answered++;
+        }
+
+        // From here on the client sends no more. One copy may be on its way already.
+        await Refuse(client, command, "not-committed");
+        answered++;
+        await Task.Delay(2 * s_soon);
+        int copies = Copies(command);
+        for (; answered < copies; answered++)
+        {
+            await Refuse(client, command, refusalIsFirst ? limit : "not-committed");
+        }
+
         Assert.Equal("not-committed", await UnknownAfter(adding, command));
-        Assert.Equal(3, Copies(command));
+        Assert.Equal(copies, Copies(command));
     }
 
     [Fact]
