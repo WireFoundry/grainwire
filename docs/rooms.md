@@ -505,7 +505,9 @@ of your own needs Orleans' `[GenerateSerializer]` to get to another process.
 
 When the caller is a room's command handler, catch what it expects. A rejection it lets through rejects its own command, and
 its client is told the other room's reason. That rejection says nothing about the state of the calling room, so
-`RollbackMode.None` treats it like any other exception.
+`RollbackMode.None` does not trust it: a room with storage goes back to its last save, and an in-memory room, which cannot,
+logs a warning. The same holds for a rejection that a helper makes after a `ConfigureAwait(false)`, where it no longer runs as
+the room's code.
 
 Do not mark a room grain `[Reentrant]`, and do not add `[AlwaysInterleave]` or `[ReadOnly]`
 methods to it. GrainWire refuses to start a silo that has one, because two operations could then

@@ -104,21 +104,41 @@ public class RoomExceptionTests(ClusterFixture fixture)
         Assert.Equal(0, await Changes(room));
     }
 
+    public static TheoryData<bool, bool, bool, string> RejectionsOfOthers
+    {
+        get
+        {
+            TheoryData<bool, bool, bool, string> data = [];
+            bool[] both = [true, false];
+            foreach (bool sameSilo in both)
+            {
+                foreach (bool inOperation in both)
+                {
+                    foreach (bool unknownCommand in both)
+                    {
+                        data.Add(sameSilo, inOperation, unknownCommand, "pscripted-none");
+                    }
+                }
+            }
+
+            data.Add(true, false, false, "pscripted");
+            return data;
+        }
+    }
+
     [Theory]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    public async Task A_room_that_trusts_its_own_rejections_goes_back_to_its_saved_state_for_one_of_another_room(bool sameSilo, bool unknownCommand)
+    [MemberData(nameof(RejectionsOfOthers))]
+    public async Task A_rejection_of_another_room_that_a_handler_lets_through_leaves_the_state_as_it_was_saved(
+        bool sameSilo, bool inOperation, bool unknownCommand, string type)
     {
         (RoomAddress other, RoomScript otherScript) = await Created("scripted");
         otherScript.Run = _ => throw (unknownCommand ? new RoomUnknownCommandException("fly") : new RoomRejectedException("Full.", "full"));
-        (RoomAddress room, RoomScript script) = await Created("pscripted-none");
+        (RoomAddress room, RoomScript script) = await Created(type);
         IGrainFactory grains = sameSilo ? fixture.Cluster.GetSiloServiceProvider().GetRequiredService<IGrainFactory>() : fixture.Cluster.Client;
         script.Run = async r =>
         {
             r.State.Changes++;
-            await Grain(grains, other).Change();
+            await (inOperation ? Grain(grains, other).Change() : Grain(grains, other).Check());
             return null;
         };
 
@@ -131,15 +151,58 @@ public class RoomExceptionTests(ClusterFixture fixture)
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void A_rejection_that_was_sent_to_another_process_says_nothing_about_the_state_there(bool unknownCommand)
+    public async Task A_room_without_rollback_trusts_a_rejection_that_its_own_code_made_after_a_wait(bool helper)
     {
-        Exception failure = unknownCommand ? new RoomUnknownCommandException("fly") : new RoomRejectedException("Full.");
-        Assert.True(CommandContext.ChangesNothing(failure));
-        Serializer serializer = fixture.Cluster.Client.ServiceProvider.GetRequiredService<Serializer>();
+        (RoomAddress room, RoomScript script) = await Created("pscripted-none");
+        script.Run = async r =>
+        {
+            // Against the rule for such a room, so that it shows whether the room went back to its saved state.
+            r.State.Changes++;
+            await Task.Yield();
+            if (helper)
+            {
+                throw new RoomRejectedException("No.");
+            }
 
-        Exception? read = serializer.Deserialize<Exception>(serializer.SerializeToArray(failure));
+            r.Refuse();
+            return null;
+        };
 
-        Assert.IsType(failure.GetType(), read);
-        Assert.False(CommandContext.ChangesNothing(read));
+        Assert.Equal(ReplyStatus.Rejected, (await _gateway.Command(room, "alice", "a1", "run")).Status);
+        Assert.Equal(1, await Changes(room));
     }
+
+    [Fact]
+    public void An_inner_exception_that_Orleans_cannot_write_is_told_as_text_and_the_others_are_kept()
+    {
+        Serializer serializer = fixture.Cluster.Client.ServiceProvider.GetRequiredService<Serializer>();
+        LibraryException library = new("The circuit is open.", new TimeoutException("Too slow."));
+        RulesServiceException thrown = new("Not reached.", new HttpRequestException("Refused.", library));
+        string name = typeof(LibraryException).FullName!;   // not null for a type that is not generic
+
+        Exception? read = serializer.Deserialize<Exception>(serializer.SerializeToArray<Exception>(thrown));
+
+        Assert.Equal(
+            [$"{typeof(RulesServiceException).FullName}: Not reached.", "System.Net.Http.HttpRequestException: Refused.",
+                $"System.Exception: {name}: The circuit is open.", "System.TimeoutException: Too slow."],
+            Chain(read));
+
+        read = serializer.Deserialize<Exception>(serializer.SerializeToArray<Exception>(new RulesServiceException("Not reached.", new AggregateException("Two.", library))));
+
+        Assert.Equal($"System.Exception: System.AggregateException: Two. (The circuit is open.)", Chain(read)[1]);
+        Assert.Same(library, thrown.InnerException!.InnerException);
+    }
+
+    private static List<string> Chain(Exception? exception)
+    {
+        List<string> chain = [];
+        for (; exception is not null; exception = exception.InnerException)
+        {
+            chain.Add($"{exception.GetType().FullName}: {exception.Message}");
+        }
+
+        return chain;
+    }
+
+    private sealed class LibraryException(string message, Exception inner) : Exception(message, inner);
 }

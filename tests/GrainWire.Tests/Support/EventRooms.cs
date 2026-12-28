@@ -120,6 +120,9 @@ internal interface IScriptedRoom : IGrainWithStringKey
     /// </summary>
     Task Change();
 
+    /// <summary>Runs <see cref="RoomScript.Run"/> as it is, as a grain method does that checks before it calls <c>ExecuteAsync</c>.</summary>
+    Task Check();
+
     /// <summary>What the dashboard is shown of the room's state and members, as JSON, without the times of joining.</summary>
     Task<string> Inspect();
 }
@@ -193,6 +196,8 @@ public abstract class ScriptedRoom : RoomGrain<AnnouncerState>, IScriptedRoom
     }
 
     Task IScriptedRoom.Change() => ExecuteAsync(() => Script.Run(this));
+
+    Task IScriptedRoom.Check() => Script.Run(this);
 
     Task<string> IScriptedRoom.Inspect()
     {

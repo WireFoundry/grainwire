@@ -9,9 +9,11 @@
     saved, or why it was refused. The silo with the room needs this version, and so does each silo that the answer passes
     through; a caller on an older silo then gets the right type too, but not the `Code` or the `Command`. See
     [Rooms](docs/rooms.md#calling-the-room-from-elsewhere).
-  - Fixed: with `RollbackMode.None`, a rejection that a handler gets from another room's grain method, and lets through, is no
-    longer trusted to have left the state as it was. A room with storage goes back to its last save, as after any other
-    exception, and an in-memory room logs an error.
+    An inner exception of a type that Orleans cannot write arrives as a plain `Exception` that names the type.
+  - Fixed: with `RollbackMode.None`, a rejection that the room's own code did not make, such as one of another room whose grain
+    method a handler called, is no longer trusted to have left the state as it was. A room with storage goes back to its last
+    save, as after any other exception, and an in-memory room logs a warning. Code that makes a rejection after a
+    `ConfigureAwait(false)` does not count as the room's own.
 - `GrainWire.Server`:
   - Fixed: a server that stops normally no longer logs the error "Lease renewal canceled.". A renewal that fails is logged as
     before, and no failure ends the renewals of a server that goes on.

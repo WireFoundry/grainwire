@@ -643,7 +643,6 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IRoomEventGrain, II
             if (failure is not null)
             {
                 RecordProblem(ProblemKind.Execute, nameof(ExecuteAsync), failure);
-                RoomExceptionCodec.LeftItsRoom(failure);
                 throw failure;
             }
 
@@ -1694,8 +1693,8 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IRoomEventGrain, II
             {
                 // No copy to go back to. A rejection (or an unknown command, which is one) is trusted to have changed
                 // nothing (that is the RollbackMode.None contract), except the rejection of a payload that could not
-                // be read: the handler may have changed the state before it read the payload. And except one of another
-                // room, whose grain method the handler called. And except one that the step around the command made
+                // be read: the handler may have changed the state before it read the payload. And except one that
+                // the room's code did not make, such as one of another room whose grain method it called. And except one that the step around the command made
                 // after the room's own code had run, or made of another failure of that code: the state is then
                 // whatever that code left.
                 // Anything else may have left the state half-changed, so go back to what was last saved.
@@ -1711,7 +1710,13 @@ public abstract class RoomGrain<TState> : Grain, IRoomGrain, IRoomEventGrain, II
                     // A client can send such a payload whenever it likes, so it is no Error.
                     LogUnreadablePayload(LogLevel.Warning, unreadable, what: null);
                 }
-                else if (ex is RoomRejectedException or RoomUnknownCommandException && !RoomExceptionCodec.HasLeftItsRoom(ex))
+                else if (ex is RoomRejectedException { MadeHere: false } or RoomUnknownCommandException { MadeHere: false })
+                {
+                    _log.LogWarning(
+                        "Room {RoomType}/{Room} uses RollbackMode.None and let through a rejection that its own code did not make, such as one of a grain it called: its state may be inconsistent. Catch it, and reject before changing the state.",
+                        RoomType, LogIds.Room(LogAddress));
+                }
+                else if (ex is RoomRejectedException or RoomUnknownCommandException)
                 {
                     // Only after the room's own code ran (the test above): a step refused the command too late.
                     _log.LogWarning(

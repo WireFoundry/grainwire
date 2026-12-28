@@ -3,6 +3,7 @@ using GrainWire.Internal;
 using GrainWire.Protocol;
 using GrainWire.Tests.Support;
 using Microsoft.Extensions.DependencyInjection;
+using Orleans.Serialization;
 using static GrainWire.Tests.Support.Polling;
 
 namespace GrainWire.Tests;
@@ -211,5 +212,18 @@ public sealed class RoomEventUpgradeTests : IAsyncLifetime
         (RoomAddress room, _) = await CreatedOn(New.SiloAddress, new FakeGateway(Client.Grains));
 
         Assert.Equal("RoomRejectedException: The room is full.", await Old.Refuse(room));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_rejection_that_an_older_silo_sends_or_passes_on_is_lost_until_the_upgrade_is_over(bool roomIsOnOlderSilo)
+    {
+        (RoomAddress room, _) = await CreatedOn(roomIsOnOlderSilo ? Old.SiloAddress : New.SiloAddress, new FakeGateway(Client.Grains));
+        _cluster.GatewayPorts.Clear();
+        _cluster.GatewayPorts.Add(Old.GatewayPort);
+        await using TestNode client = await TestNode.StartGatewayOnly(_cluster);
+
+        await Assert.ThrowsAsync<CodecNotFoundException>(() => client.Grains.GetGrain<IUpgradeRoom>(room.ToGrainId()).Refuse().WaitAsync(s_limit));
     }
 }

@@ -10,6 +10,9 @@ public sealed class RoomRejectedException : Exception
     private const string CodeKey = "GrainWire.Code";
     private const string MayHaveChangedStateKey = "GrainWire.MayHaveChangedState";
 
+    // Not in Data: an exception that comes from another process was not made here.
+    private readonly TaskScheduler? _madeOn = TaskScheduler.Current;
+
     /// <summary>
     /// Creates a rejection a room made on purpose.
     /// </summary>
@@ -45,6 +48,13 @@ public sealed class RoomRejectedException : Exception
     /// <see cref="RollbackMode.None"/> cannot trust it to have changed nothing.
     /// </summary>
     internal bool MayHaveChangedState => Data[MayHaveChangedStateKey] is true;
+
+    /// <summary>
+    /// Whether the code of the grain that asks made the rejection. Orleans runs each grain on a scheduler of its own, and
+    /// hands an exception from one grain to another of the same silo as it is. False for one that was made off any grain's
+    /// scheduler, after a <c>ConfigureAwait(false)</c>: nothing says whose code that was.
+    /// </summary>
+    internal bool MadeHere => ReferenceEquals(_madeOn, TaskScheduler.Current) && !ReferenceEquals(_madeOn, TaskScheduler.Default);
 
     private void SetCode(string? code)
     {

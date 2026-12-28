@@ -1,5 +1,6 @@
 ﻿using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Orleans.Serialization;
@@ -21,29 +22,12 @@ namespace GrainWire.Internal;
 /// <see cref="Exception.Data"/>, and nothing else, so an exception that says more keeps it in its data.
 /// </remarks>
 /// <param name="exceptions">Orleans' codec, which writes and reads them.</param>
-internal sealed class RoomExceptionCodec(ExceptionCodec exceptions) : IGeneralizedCodec
+/// <param name="codecs">Knows which inner exceptions Orleans can write.</param>
+internal sealed class RoomExceptionCodec(ExceptionCodec exceptions, IFieldCodecProvider codecs) : IGeneralizedCodec
 {
-    private const string LeftKey = "GrainWire.LeftItsRoom";
-
     /// <summary>Lets Orleans find the codec: what needs it is the process that sends an exception, or passes one on.</summary>
     public static void Register(IServiceCollection services) =>
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IGeneralizedCodec, RoomExceptionCodec>());
-
-    /// <summary>
-    /// Notes that a rejection or an unknown command goes to the caller of a grain method. What it says of the state holds
-    /// for the room that threw it, and not for a room that called that one.
-    /// </summary>
-    /// <param name="failure">What the caller gets.</param>
-    public static void LeftItsRoom(Exception failure)
-    {
-        if (failure is RoomRejectedException or RoomUnknownCommandException && !HasLeftItsRoom(failure))
-        {
-            failure.Data[LeftKey] = true;
-        }
-    }
-
-    /// <summary>Whether <paramref name="failure"/> was noted by <see cref="LeftItsRoom"/>.</summary>
-    public static bool HasLeftItsRoom(Exception failure) => failure.Data[LeftKey] is true;
 
     /// <inheritdoc />
     public bool IsSupportedType(Type type) =>
@@ -51,17 +35,32 @@ internal sealed class RoomExceptionCodec(ExceptionCodec exceptions) : IGeneraliz
 
     /// <inheritdoc />
     public void WriteField<TBufferWriter>(ref Writer<TBufferWriter> writer, uint fieldIdDelta, [AllowNull] Type expectedType, [AllowNull] object value)
-        where TBufferWriter : IBufferWriter<byte>
-    {
-        if (value is Exception exception)
-        {
-            LeftItsRoom(exception);
-        }
-
-        exceptions.WriteField(ref writer, fieldIdDelta, expectedType, value);
-    }
+        where TBufferWriter : IBufferWriter<byte> =>
+        exceptions.WriteField(ref writer, fieldIdDelta, expectedType, value is Exception exception ? Writable(exception) : value);
 
     /// <inheritdoc />
     [return: MaybeNull]
     public object ReadValue<TInput>(ref Reader<TInput> reader, Field field) => ((IFieldCodec)exceptions).ReadValue(ref reader, field);
+
+    /// <summary>
+    /// The exception, or one that says the same when an inner exception is of a type Orleans cannot write, such as one of a
+    /// library: the whole answer would fail for it. A plain <see cref="Exception"/> that names the type stands in for that one.
+    /// </summary>
+    private Exception Writable(Exception exception)
+    {
+        bool known = codecs.TryGetCodec(exception.GetType()) is not null
+            && (exception is not AggregateException aggregate || aggregate.InnerExceptions.All(inner => ReferenceEquals(Writable(inner), inner)));
+        Exception? innerException = exception.InnerException is { } inside ? Writable(inside) : null;
+        if (known && ReferenceEquals(innerException, exception.InnerException))
+        {
+            return exception;
+        }
+
+        // An aggregate is written with all of its inner exceptions, so it is replaced and keeps the first.
+        bool sameType = known && exception is not AggregateException;
+        Exception copy = sameType ? (Exception)RuntimeHelpers.GetUninitializedObject(exception.GetType()) : new Exception();
+        exceptions.SetBaseProperties(copy, sameType ? exception.Message : $"{exception.GetType().FullName}: {exception.Message}",
+            exception.StackTrace, innerException, exception.HResult, sameType ? exceptions.GetDataProperty(exception) : null);
+        return copy;
+    }
 }

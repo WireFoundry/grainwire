@@ -9,6 +9,9 @@ public sealed class RoomUnknownCommandException : Exception
     // In Data, which crosses a grain call: see RoomExceptionCodec.
     private const string CommandKey = "GrainWire.Command";
 
+    // Not in Data: an exception that comes from another process was not made here.
+    private readonly TaskScheduler? _madeOn = TaskScheduler.Current;
+
     /// <summary>
     /// Creates the exception.
     /// </summary>
@@ -20,4 +23,7 @@ public sealed class RoomUnknownCommandException : Exception
     /// The command name the room does not know.
     /// </summary>
     public string Command => Data[CommandKey] as string ?? "";
+
+    /// <summary>Whether the code of the grain that asks made it: see <see cref="RoomRejectedException.MadeHere"/>.</summary>
+    internal bool MadeHere => ReferenceEquals(_madeOn, TaskScheduler.Current) && !ReferenceEquals(_madeOn, TaskScheduler.Default);
 }
