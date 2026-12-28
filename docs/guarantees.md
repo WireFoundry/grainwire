@@ -77,7 +77,8 @@ has changed. None of the promises to members above holds for it. These do:
 Not promised:
 
 - **That each event arrives.** One can be lost without a sign, the last one too, for example when a silo stops between the save
-  and the call.
+  and the call. A process that is only an Orleans client can lose all of them for up to 10 seconds, when the silo it was
+  connected to stops ([Hosting](hosting.md#what-happens-when-a-process-stops)).
 - **That it arrives once.** An event can come twice.
 - **That a loss is known at once.** When the room starts again on another silo, a listening process may find out only when it
   renews its subscriptions: every 10 seconds, or after two fifths of the room's `LeaseTimeout` when that is sooner. When the

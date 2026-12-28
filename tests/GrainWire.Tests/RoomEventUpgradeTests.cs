@@ -88,7 +88,9 @@ public sealed class RoomEventUpgradeTests : IAsyncLifetime
     /// </summary>
     private static async Task CannotSubscribe(IRoomEvents events, RoomAddress room, string incarnation)
     {
-        Exception failure = await Assert.ThrowsAnyAsync<Exception>(() => events.SubscribeAsync(room, incarnation, Topic).WaitAsync(TimeSpan.FromSeconds(60)));
+        // The limit is outside of what is recorded: a call that never ends fails the test, and Orleans' own timeout counts.
+        Exception? failure = await Record.ExceptionAsync(() => events.SubscribeAsync(room, incarnation, Topic)).WaitAsync(TimeSpan.FromSeconds(60));
+        Assert.NotNull(failure);
         Assert.IsNotType<RoomEventsRefusedException>(failure);
     }
 

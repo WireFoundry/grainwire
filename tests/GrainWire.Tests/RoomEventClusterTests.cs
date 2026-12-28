@@ -3,6 +3,7 @@ using GrainWire.Protocol;
 using GrainWire.Tests.Support;
 using Microsoft.Extensions.DependencyInjection;
 using Orleans.Configuration;
+using Orleans.Messaging;
 using static GrainWire.Tests.Support.Polling;
 
 namespace GrainWire.Tests;
@@ -221,20 +222,28 @@ public class RoomEventClusterTests
         TestClusterInfo cluster = new();
         await using TestNode home = await StartSilo(cluster, primary: true);
 
-        // The client knows the other two silos only, so everything the room sends it goes through one of them.
+        // The client knows one silo only, which is not the room's, so everything the room sends it goes through that one.
         cluster.GatewayPorts.Clear();
         await using TestNode stops = await StartSilo(cluster, primary: false);
         await using TestNode stays = await StartSilo(cluster, primary: false);
-        await using TestNode client = await TestNode.StartGatewayOnly(cluster);
+        ChangingGateways gateways = new(cluster.GatewayPorts[0]);
+        await using TestNode client = await TestNode.StartGatewayOnly(cluster, services: services => services
+            .AddSingleton<IGatewayListProvider>(gateways)
+            .Configure<GatewayOptions>(options => options.GatewayListRefreshPeriod = TimeSpan.FromMilliseconds(200)));
         FakeGateway gateway = new(home.Grains);
-        (RoomAddress room, string incarnation) = await CreatedOn(home, gateway, "pscripted");
+        (RoomAddress room, string incarnation) = await CreatedOn(home, gateway, "pscripted-lease");
         RoomEventSubscription subscription = await Events(client).SubscribeAsync(room, incarnation, Topic);
         await Send(gateway, room, "before");
         Assert.Equal(["before"], await Read(subscription, 1));
 
+        // Only now it learns of another. When it asks a second time, it has taken in the first answer.
+        gateways.Add(cluster.GatewayPorts[1]);
+        int asked = gateways.Asked;
+        await Until(() => gateways.Asked >= asked + 2, "the client to ask for the silos again");
         await stops.StopAsync();
 
-        // What is sent while the way changes can be lost. When the silo that stopped held the room's entry in the grain
+        // A client that calls nothing has no way to the room until it renews, here after 2.4 seconds, and what is sent meanwhile
+        // is lost, often without a sign. When the silo that stopped held the room's entry in the grain
         // directory, Orleans deactivates the room, and the subscription ends for that reason.
         Task<List<string>> heard = Read(subscription, 1);
         DateTime deadline = DateTime.UtcNow + s_limit;

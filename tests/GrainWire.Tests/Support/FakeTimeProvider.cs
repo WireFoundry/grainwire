@@ -9,6 +9,9 @@ namespace GrainWire.Tests.Support;
 /// </summary>
 public sealed class FakeTimeProvider(DateTimeOffset start) : TimeProvider
 {
+    // Far more than the timers any test has due at one moment.
+    private const int MostAtOneMoment = 10_000;
+
     private readonly List<FakeTimer> _timers = [];
     private DateTimeOffset _now = start;
     private long _elapsed;
@@ -103,8 +106,13 @@ public sealed class FakeTimeProvider(DateTimeOffset start) : TimeProvider
     }
 
     /// <summary>Moves the clock forward, and fires every timer that comes due on the way, in the order of their due times.</summary>
+    /// <exception cref="InvalidOperationException">
+    /// Timers went on firing without the clock moving: a callback arms its timer for the same moment each time. Without this
+    /// limit the call would never return.
+    /// </exception>
     public void Advance(TimeSpan by)
     {
+        int atThisMoment = 0;
         DateTimeOffset target;
         lock (_timers)
         {
@@ -136,6 +144,13 @@ public sealed class FakeTimeProvider(DateTimeOffset start) : TimeProvider
                 {
                     _elapsed += (next.Due.Value - _now).Ticks;
                     _now = next.Due.Value;
+                    atThisMoment = 0;
+                }
+
+                if (++atThisMoment > MostAtOneMoment)
+                {
+                    throw new InvalidOperationException(
+                        $"{MostAtOneMoment} timers fired at {_now:O} and one more is due: {next.Name} seems to arm its timer for the same moment again and again.");
                 }
 
                 next.Due = null;
@@ -149,6 +164,9 @@ public sealed class FakeTimeProvider(DateTimeOffset start) : TimeProvider
     {
         // Null when the flow was suppressed.
         private readonly ExecutionContext? _context = ExecutionContext.Capture();
+
+        /// <summary>The method it calls.</summary>
+        public string Name => $"{callback.Method.DeclaringType?.FullName}.{callback.Method.Name}";
 
         /// <summary>When it fires next; null while it is not armed. Read and written under the owner's lock.</summary>
         public DateTimeOffset? Due { get; set; }
