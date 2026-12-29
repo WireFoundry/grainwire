@@ -17,7 +17,7 @@
   <PropertyGroup>
     <!-- One version for every NuGet package and for @grainwire/client (clients/ts/package.json). release.yml refuses a tag
          that names another. -->
-    <Version>0.1.0-preview.3</Version>
+    <Version>0.1.0-preview.4</Version>
     <Authors>Mohsen Esmailpour</Authors>
     <Copyright>Copyright (c) 2026 Mohsen Esmailpour</Copyright>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>

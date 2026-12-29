@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-preview.4
+
+- The heist sample can be put online: a `Dockerfile` for the page and the server, limits for all players together, for
+  each address and for the heists at once (`Nightjar:MaxConnections`, `Nightjar:MaxConnectionsPerAddress`,
+  `Nightjar:MaxHeists`), and a Compose file for a server of your own (`samples/Nightjar/README.md`).
+
 ## 0.1.0-preview.3
 
 Fixes only. The most important one is in the clients: when a command is refused, nothing has changed, and an app can rely on
@@ -36,9 +42,6 @@ that now. The clients can be updated before the servers or after them, and the s
 - `GrainWire.Server`:
   - Fixed: a server that stops normally no longer logs the error "Lease renewal canceled.". A renewal that fails is logged as
     before, and no failure ends the renewals of a server that goes on.
-- The heist sample can be put online: a `Dockerfile` for the page and the server, limits for all players together, for
-  each address and for the heists at once (`Nightjar:MaxConnections`, `Nightjar:MaxConnectionsPerAddress`,
-  `Nightjar:MaxHeists`), and a Compose file for a server of your own (`samples/Nightjar/README.md`).
 
 ## 0.1.0-preview.2
 
