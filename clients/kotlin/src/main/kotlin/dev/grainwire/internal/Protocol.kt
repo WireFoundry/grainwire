@@ -109,6 +109,9 @@ internal class ReplyMessage(
     val events: List<KeptEvent> = emptyList(),
     val next: Long? = null,
 ) : InboxMessage(room) {
+    /** True for a refusal because of a limit that passes. The gateway did nothing with the request. */
+    val isPassingLimit: Boolean get() = status == REJECTED && (code == "rate-limited" || code == "too-many-requests")
+
     companion object {
         const val OK = "ok"
         const val REJECTED = "rejected"

@@ -26,6 +26,9 @@ public sealed class OrderingEngine
     private long _position;
     private bool _hasBaseline;
     private long? _waitingSince;
+
+    // The incarnation the server said the client is in now, while no snapshot of it has arrived.
+    private string? _expected;
     private long? _lastSyncAt;
     private long _lastActivityAt;
 
@@ -70,10 +73,33 @@ public sealed class OrderingEngine
         }
     }
 
-    /// <summary>Call when a snapshot should have arrived (after a successful join) but may have been lost.</summary>
-    public void ExpectBaseline(long now)
+    /// <summary>
+    /// Call when a snapshot should have arrived (after a successful join) but may have been lost, and the server named no
+    /// incarnation.
+    /// </summary>
+    /// <param name="now">The current time.</param>
+    public void ExpectBaseline(long now) => ExpectBaseline(null, now);
+
+    /// <summary>
+    /// Call when a snapshot should have arrived (after a successful join) but may have been lost.
+    /// </summary>
+    /// <param name="incarnation">
+    /// The incarnation the server says the client is in now, or null when it named none: a client that follows another one
+    /// has no baseline of it yet.
+    /// </param>
+    /// <param name="now">The current time.</param>
+    public void ExpectBaseline(string? incarnation, long now)
     {
-        if (!_hasBaseline)
+        if (incarnation is not null)
+        {
+            _expected = incarnation == _incarnation ? null : incarnation;
+        }
+
+        if (_hasBaseline)
+        {
+            UpdateWaiting(now);
+        }
+        else
         {
             _waitingSince ??= now;
         }
@@ -157,6 +183,7 @@ public sealed class OrderingEngine
     public IReadOnlyList<OrderingAction> ConfirmInSync(long now)
     {
         _lastActivityAt = now;
+        _expected = null;
 
         // Anything held from another epoch or incarnation is stale, because the server just confirmed which stream is
         // current. Keeping it would make the client ask for a sync again and again. Later events of this stream were sent
@@ -189,7 +216,8 @@ public sealed class OrderingEngine
     /// The server answered a sync with "resynced": just before, it sent a snapshot of the stream that is current, and
     /// the reply says which one. If that very snapshot was refused because it belongs to a stream the client had left,
     /// the client was wrong about which of the two streams is over (it had followed a late snapshot of an epoch it had
-    /// never seen), and the snapshot is applied after all.
+    /// never seen), and the snapshot is applied after all. A snapshot of an incarnation the client does not follow yet was
+    /// lost: the client asks for it again soon.
     /// </summary>
     /// <param name="incarnation">The reply's <c>ri</c>, or null when it has none.</param>
     /// <param name="epoch">The reply's <c>se</c>, or null when it has none.</param>
@@ -201,6 +229,7 @@ public sealed class OrderingEngine
         // and a late snapshot of the stream that really is over can arrive in its place. So it has to be the snapshot
         // the reply names, and a reply that names none (an older server) overrides nothing. Only the last snapshot to
         // arrive is kept.
+        ExpectBaseline(incarnation, now);
         if (_refused is not { } snapshot || snapshot.Incarnation != incarnation || snapshot.Epoch != epoch || snapshot.At != at)
         {
             return [];
@@ -302,6 +331,7 @@ public sealed class OrderingEngine
 
         _retired.Remove((snapshot.Incarnation, snapshot.Epoch));
         _refused = null;
+        _expected = snapshot.Incarnation == _expected ? null : _expected;
         _incarnation = snapshot.Incarnation;
         _epoch = snapshot.Epoch;
         _position = snapshot.At;
@@ -373,7 +403,7 @@ public sealed class OrderingEngine
 
     private void UpdateWaiting(long now)
     {
-        if (_buffer.Count == 0)
+        if (_buffer.Count == 0 && _expected is null)
         {
             _waitingSince = null;
         }

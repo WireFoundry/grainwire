@@ -117,7 +117,7 @@ class Trace:
                 self._engine.history_not_given(position)
                 return []
             case {"joined": True}:
-                self._engine.expect_baseline(ms)
+                self._engine.expect_baseline(ms, step.get("ri"))
                 return []
             case _:
                 self._ticked = ms

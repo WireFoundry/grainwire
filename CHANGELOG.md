@@ -2,6 +2,26 @@
 
 ## 0.1.0-preview.3
 
+Fixes only. The most important one is in the clients: when a command is refused, nothing has changed, and an app can rely on
+that now. The clients can be updated before the servers or after them, and the servers of a cluster one by one: see
+[Upgrading](docs/hosting.md#upgrading-from-an-earlier-version). The code of `GrainWire.Contracts`, `GrainWire.Rules` and
+`GrainWire.Dashboard` has not changed. They come with the release because the packages share one version.
+
+- `GrainWire.Client`, `@grainwire/client` and the clients for Dart, Kotlin, Swift, Go and Rust
+  ([#103](https://github.com/WireFoundry/grainwire/issues/103)). The client for Python had the same three faults. They were
+  fixed there in 0.1.0-preview.2, and two more cases of them, found since, are fixed in all eight clients.
+  - Fixed: a command that had run, or was still running, could be reported as one that changed nothing. A client sends a
+    command again while no reply comes. When one copy was refused, because the player had been put out of the room meanwhile,
+    say, or because its save failed, that said nothing of the other copies. The client now waits for their replies: a success
+    counts, and the refusal is reported once every copy was refused. Everything else is an unknown outcome, with the refusal
+    beside it: the `InnerException` of `OutcomeUnknownException` in .NET, the `cause` of `OutcomeUnknownError` in TypeScript.
+    An app that took a refusal to mean that nothing had changed can rely on that now.
+  - Fixed: a room that was closed and created again while the client was away ended as `Lost` right after the client had
+    joined the new one, when a command for the old one still waited for its reply. When the first snapshot of the new room is
+    lost, the client asks for it within a second instead of at the next check, up to 15 seconds later. For this,
+    `OrderingEngine` has an overload `ExpectBaseline(incarnation, now)` in .NET, and `expectBaseline(now, ri)` in TypeScript.
+  - Fixed: `rate-limited` and `too-many-requests`, limits that pass, ended a room that was being joined again, and failed a
+    command that may have run. The room is joined a little later now, and the command is sent again until its time is up.
 - `GrainWire.Abstractions`:
   - Fixed: an exception of a room's own grain method (`ExecuteAsync`) reaches a caller in another process as what it is:
     `RoomNotCommittedException`, `RoomRejectedException`, `RoomUnknownCommandException`, and `RulesServiceException` of
@@ -31,8 +51,8 @@ A room can now tell server code what has changed. Of the packages released here,
     code what has changed, after its commit and only what it sends to a topic. One operation sends at most 64 of these
     events, with at most 256 KiB of payloads. A subscription never goes on with a known gap: it ends, and says why. See
     [Events for server code](docs/rooms.md#events-for-server-code). Upgrade every silo from 0.1.0-preview.1 before the first
-    process that subscribes ([Hosting](docs/hosting.md#upgrading-from-010-preview1)). A room that already has a method
-    `SendToServer` with the same parameters gets the compiler warning CS0108.
+    process that subscribes ([Hosting](docs/hosting.md#events-for-server-code-from-010-preview1)). A room that already has a
+    method `SendToServer` with the same parameters gets the compiler warning CS0108.
   - New: the meter `GrainWire` reports who listens to the rooms of a silo, and the subscriptions of a process, how they ended
     and what an overflow dropped. So a host that is only an Orleans client has this meter too. See
     [Metrics](docs/metrics.md#events-for-server-code).

@@ -73,6 +73,8 @@ export class OrderingEngine {
   private buffer: HeldEvent[] = [];
   private bufferedBytes = 0;
   private waitingSince: number | undefined;
+  /** The incarnation the server said the client is in now, while no snapshot of it has arrived. */
+  private expected: string | undefined;
   private lastSyncAt = Number.NEGATIVE_INFINITY;
   private lastActivityAt: number;
   /**
@@ -100,9 +102,14 @@ export class OrderingEngine {
     return this.hasBaseline;
   }
 
-  /** Call when a snapshot should have arrived (after a successful join) but may have been lost. */
-  expectBaseline(now: number): void {
-    if (!this.hasBaseline) this.waitingSince ??= now;
+  /**
+   * Call when a snapshot should have arrived (after a successful join) but may have been lost. `ri` is the incarnation
+   * the server says the client is in now, if it named one: a client that follows another one has no baseline of it yet.
+   */
+  expectBaseline(now: number, ri?: string): void {
+    if (ri !== undefined) this.expected = ri === this.ri ? undefined : ri;
+    if (this.hasBaseline) this.updateWaiting(now);
+    else this.waitingSince ??= now;
   }
 
   receiveSnapshot(snapshot: SnapshotEnvelope, now: number): OrderingAction[] {
@@ -166,6 +173,7 @@ export class OrderingEngine {
    */
   confirmInSync(now: number): OrderingAction[] {
     this.lastActivityAt = now;
+    this.expected = undefined;
 
     // Anything held from another epoch or incarnation is stale, because the server just confirmed which stream is
     // current. Keeping it would make the client ask for a sync again and again. Later events of this stream were sent
@@ -191,14 +199,17 @@ export class OrderingEngine {
    * The server answered a sync with "resynced": just before, it sent a snapshot of the stream that is current, and the
    * reply says which one (`sent`). If that very snapshot was refused because it belongs to a stream the client had
    * left, the client was wrong about which of the two streams is over (it had followed a late snapshot of an epoch it
-   * had never seen), and the snapshot is applied after all.
+   * had never seen), and the snapshot is applied after all. A snapshot of an incarnation the client does not follow yet
+   * was lost: the client asks for it again soon.
    */
   confirmResynced(sent: SentSnapshot, now: number): OrderingAction[] {
     // That a refused snapshot arrived after the sync was sent does not make it the answer: the answer can be lost, and
     // a late snapshot of the stream that really is over can arrive in its place. So it has to be the snapshot the reply
     // names, and a reply that names none (an older server) overrides nothing. Only the last snapshot to arrive is kept.
+    this.expectBaseline(now, sent.ri);
     const refused = this.refused;
     if (!refused || refused.ri !== sent.ri || refused.se !== sent.se || refused.at !== sent.at) return [];
+
     if (this.couldHideKeptEvents(refused)) {
       // The sync named no place, since the client has seen no kept event. The next one does, and tick sends it.
       this.held = refused;
@@ -263,6 +274,7 @@ export class OrderingEngine {
 
     this.retired = this.retired.filter((left) => left.ri !== snapshot.ri || left.se !== snapshot.se);
     this.refused = undefined;
+    if (snapshot.ri === this.expected) this.expected = undefined;
     this.ri = snapshot.ri;
     this.se = snapshot.se;
     this.position = snapshot.at;
@@ -307,7 +319,7 @@ export class OrderingEngine {
   }
 
   private updateWaiting(now: number): void {
-    if (this.buffer.length === 0) this.waitingSince = undefined;
+    if (this.buffer.length === 0 && this.expected === undefined) this.waitingSince = undefined;
     else this.waitingSince ??= now;
   }
 }

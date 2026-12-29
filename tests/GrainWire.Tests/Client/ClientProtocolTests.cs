@@ -832,7 +832,7 @@ public sealed class ClientProtocolTests : IAsyncLifetime
         lock (client.Gate)
         {
             device.Sleep(TimeSpan.FromMinutes(11));
-            room.JoinedLocked(GrainWireClient.Now);
+            room.JoinedLocked("i1", GrainWireClient.Now);
         }
 
         OutcomeUnknownException unknown = await Assert.ThrowsAsync<OutcomeUnknownException>(() => adding.WaitAsync(s_patience));

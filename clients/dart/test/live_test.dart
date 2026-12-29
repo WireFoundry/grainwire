@@ -326,6 +326,75 @@ void main() {
     expect(await room.request('add', {'amount': 0}), 3);
   });
 
+  for (final (what, isThere) in [
+    ('the player is kicked', false),
+    ('the room is closed', false),
+    ('the room is created again', true),
+    ('the room is created again and its first snapshot is lost', true),
+  ]) {
+    test('C44: reports an unknown outcome when a command ran and only its second copy was refused: $what', () async {
+      final id = newId();
+      final isKicked = what == 'the player is kicked';
+      final alice = await open('alice');
+      // The command is sent again after the reconnect and not before: the reconnect waits for the test, and the retry
+      // interval is longer than the test.
+      var tokens = 0;
+      final mayReconnect = Completer<void>();
+      final bob = await open(
+        'bob',
+        retryInterval: 60000,
+        token: () async {
+          if (++tokens > 1) await mayReconnect.future;
+          return 'any';
+        },
+      );
+      final aliceRoom = await alice.join('counter', id, create: true);
+      final bobRoom = await bob.join('counter', id);
+      final aliceSees = Seen(aliceRoom);
+
+      // The command runs, and its reply is lost.
+      await drop(bob, r'$reply', 1);
+      Object? outcome;
+      unawaited(
+        bobRoom.request('add', {'amount': 5}).then((value) => outcome = value, onError: (Object e) => outcome = e),
+      );
+      await until(() => aliceSees.values.lastOrNull == 5, 'the command to run');
+      if (isKicked) {
+        await aliceRoom.request('kick', {'player': 'bob'});
+        await until(() => bobRoom.isClosed, 'bob is told');
+      }
+
+      await disconnect(bob);
+      await until(() => bob.state == ClientState.reconnecting, 'bob notices the drop');
+      if (!isKicked) {
+        await aliceRoom.request('close');
+        await until(() => aliceRoom.isClosed, 'alice is told'); // until then, joining gives her the old room
+      }
+
+      if (isThere) await alice.join('counter', id, create: true, options: {'start': 100});
+      // The user channel has a snapshot of its own.
+      if (what.endsWith('is lost')) await drop(bob, r'$snapshot', 2);
+      expect(outcome, isNull);
+      mayReconnect.complete();
+
+      await until(() => outcome != null, 'the command is over');
+      expect(
+        outcome,
+        isA<OutcomeUnknownException>().having(
+          (e) => e.refusal,
+          'refusal',
+          isA<RoomException>().having((e) => e.code, 'code', isThere ? 'stale-room' : 'not-joined'),
+        ),
+      );
+      expect(bobRoom.isClosed, !isThere);
+      if (!isThere) return;
+
+      // The command did not run in the room that has taken the other's place, and bob follows that one.
+      await until(() => (bobRoom.view as Map)['value'] == 100, 'bob has the state of the new room');
+      expect(await bobRoom.request('add', one), 101);
+    });
+  }
+
   test('C11: fails fast instead of queueing while there is no connection', () async {
     final alice = await open('alice', reconnectDelay: 2000, maxReconnectDelay: 2000);
     final room = await alice.join('counter', newId(), create: true);

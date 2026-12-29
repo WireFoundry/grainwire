@@ -34,7 +34,17 @@ from ._protocol import (
     read_message,
     write_body,
 )
-from ._requests import LEAVE_TIMEOUT, LIMITS, MAX_PENDING, NOT_JOINED, Kind, PendingRequest, outcome, settle
+from ._requests import (
+    LATE_REPLY_WAIT,
+    LEAVE_TIMEOUT,
+    LIMITS,
+    MAX_PENDING,
+    NOT_JOINED,
+    Kind,
+    PendingRequest,
+    outcome,
+    settle,
+)
 from ._room_core import RoomCore
 from ._settings import Settings, new_id
 from ._transport import Accepted, Connection, Transport, TransportRequest
@@ -316,7 +326,8 @@ class ClientCore:
             return
 
         # A reply does not say which copy it answers, so what counts is how many copies are left that may have run.
-        request.awaited -= 1
+        request.awaited = max(0, request.awaited - 1)
+        request.give_up_at = None
         is_command = request.kind is Kind.COMMAND
         # The room could not be reached. This copy may have run or may run yet, so the request is sent again.
         if is_command and reply.status == "error" and reply.code == "unavailable":
@@ -333,7 +344,7 @@ class ClientCore:
             room.not_joined()
         elif reply.status == "rejected" and reply.code in LIMITS and (request.copies > 0 or request.refusal):
             # A limit was hit, and nothing was done with this copy. An earlier one may have arrived, so this is no
-            # answer to the request: it is sent again until its time is up.
+            # answer to the request: it is sent again, unless another copy was refused.
             self._finish_if_refused(request)
             self._send_again_later(request)
         elif request.refused is None:
@@ -344,17 +355,21 @@ class ClientCore:
             request.refusal = reply
             request.refused(reply)
             self._finish_if_refused(request)
-            if request.awaited <= 0:
-                self.abandon(request)
 
     def _send_again_later(self, request: PendingRequest) -> None:
         """The timer leaves out what is held (see ``PendingRequest.is_held``), and this may be so no longer."""
         self.wake(request.last_sent_at + self.settings.retry_interval)
 
     def _finish_if_refused(self, request: PendingRequest) -> None:
-        """Ends a command once every copy of it has been refused: only then is it certain that nothing changed."""
-        if request.refusal is not None and request.copies <= 0:
+        """Ends a command once every copy of it has been refused: only then is it certain that nothing changed. One that
+        only waits for copies of earlier connections is given up soon."""
+        if request.refusal is None:
+            return
+        if request.copies <= 0:
             self._finish(request, request.refusal)
+        elif request.awaited == 0:
+            request.give_up_at = self.now() + LATE_REPLY_WAIT
+            self.wake(request.give_up_at)
 
     # Time
 
@@ -400,7 +415,7 @@ class ClientCore:
     def _expire(self, now: int) -> None:
         """Ends the requests whose time is up."""
         for request in list(self._pending.values()):
-            if now >= request.deadline:
+            if now >= request.ends_at:
                 self.abandon(request)
 
     def _tick(self, now: int) -> None:
@@ -414,7 +429,7 @@ class ClientCore:
             room.tick(now)
 
     def _next_deadline(self) -> int | None:
-        moments = [request.deadline for request in self._pending.values()]
+        moments = [request.ends_at for request in self._pending.values()]
         if self.is_connected:
             retry = self.settings.retry_interval
             moments += [r.last_sent_at + retry for r in self._pending.values() if not self._waits(r)]
@@ -668,9 +683,10 @@ class ClientCore:
 
         # The back-off is not started again here: this connection has not shown yet that it lasts.
         self._connected_at = self.now()
-        # A reply goes to the connection its request came on, so none comes any more for what was sent before.
+        # Replies to copies from before are lost with the last connection, but for those the gateway can still pass on.
         for request in self._pending.values():
             request.awaited = 0
+            request.give_up_at = None
         # From the first connection that offers it, the channel is one of the rooms the client follows.
         if self.user_channel_offered:
             self.rooms[self.user_room.key] = self.user_room

@@ -21,13 +21,24 @@ public class RejectedException(public val code: String, public val reason: Strin
 public class RoomException(public val code: String, public val reason: String?) : GrainWireException(reason ?: code)
 
 /**
- * No reply arrived in time, or before the client was closed. The command may or may not have been applied: this is not a
- * rejection. The room's next snapshot or events will show what happened.
+ * No reply arrived in time, or before the client was closed. Or the command was sent more than once and the server refused
+ * one copy, and no reply said what became of another: [cause] is the refusal then, a [RejectedException] or a
+ * [RoomException]. The command may or may not have been applied: this is not a rejection. The room's next snapshot or events
+ * will show what happened.
  *
  * @property commandId The id the request was sent with. The server's logs name it.
  */
-public class OutcomeUnknownException(public val commandId: String) :
-    GrainWireException("No reply arrived; the outcome of the request is unknown.")
+public class OutcomeUnknownException internal constructor(public val commandId: String, refusal: Throwable?) :
+    GrainWireException(
+        if (refusal == null) {
+            "No reply arrived; the outcome of the request is unknown."
+        } else {
+            "Only some copies of the request were refused; its outcome is unknown."
+        },
+        refusal,
+    ) {
+    public constructor(commandId: String) : this(commandId, null)
+}
 
 /**
  * The request was not sent because there is no connection right now, or, for a `send()`, because the room has not been

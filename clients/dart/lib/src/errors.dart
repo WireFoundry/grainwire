@@ -35,14 +35,23 @@ final class RoomException extends GrainWireException {
   final String? reason;
 }
 
-/// No reply arrived in time, or before the client was closed. The command may or may not have been applied: this is not a
+/// No reply arrived in time, or before the client was closed. Or the command was sent more than once and the server refused
+/// one copy, and no reply said what became of another. The command may or may not have been applied: this is not a
 /// rejection. The room's next snapshot or events will show what happened.
 final class OutcomeUnknownException extends GrainWireException {
   /// Creates the exception for the request with this command id.
-  const OutcomeUnknownException(this.commandId) : super('No reply arrived; the outcome of the request is unknown.');
+  const OutcomeUnknownException(this.commandId, {this.refusal})
+    : super(
+        refusal == null
+            ? 'No reply arrived; the outcome of the request is unknown.'
+            : 'Only some copies of the request were refused; its outcome is unknown.',
+      );
 
   /// The id the request was sent with. The server's logs name it.
   final String commandId;
+
+  /// The refusal of one copy of the command, if there was any: a [RejectedException] or a [RoomException].
+  final GrainWireException? refusal;
 }
 
 /// The request was not sent because there is no connection right now, or, for a `send()`, because the room has not been

@@ -33,7 +33,7 @@ function roomWith(answerJoin: () => ReplyEnvelope | Promise<ReplyEnvelope>): { r
   const room = new Room(client as unknown as GrainWireClient, "counter", "r1", undefined, settings);
 
   // Joined and following the room, then the connection dropped and came back.
-  room._joined(Date.now());
+  room._joined("i1", Date.now());
   room._receive(snapshot, Date.now(), 0);
   room._disconnected();
   return { room, joins, others };

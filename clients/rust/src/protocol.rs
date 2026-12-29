@@ -120,6 +120,16 @@ impl ReplyMessage {
         self.code.as_deref().unwrap_or_default()
     }
 
+    /// True for a refusal because of a limit that passes. The gateway did nothing with the request.
+    pub(crate) fn is_passing_limit(&self) -> bool {
+        self.status == Status::Rejected && matches!(self.code(), "rate-limited" | "too-many-requests")
+    }
+
+    /// The reply of a request that succeeded, or its error.
+    pub(crate) fn accepted(self) -> Result<Self, Error> {
+        self.error().map_or(Ok(self), Err)
+    }
+
     /// The error this reply stands for, if the request did not succeed.
     pub(crate) fn error(&self) -> Option<Error> {
         let code = |other: &str| self.code.clone().unwrap_or_else(|| other.to_owned());
@@ -172,10 +182,8 @@ pub(crate) fn read_message(payload: &[u8]) -> Option<(String, Message)> {
     if m.t.is_empty() || m.room.is_empty() {
         return None;
     }
-    let stream = match (m.ri, m.se) {
-        (Some(ri), Some(se)) if !ri.is_empty() && !se.is_empty() => Some(Stream { ri, se }),
-        _ => None,
-    };
+    let stream = Stream { ri: m.ri.unwrap_or_default(), se: m.se.unwrap_or_default() };
+    let is_whole = !stream.ri.is_empty() && !stream.se.is_empty();
     let message = match &*m.t {
         "$reply" => Message::Reply(ReplyMessage {
             cmd: m.cmd?,
@@ -186,7 +194,7 @@ pub(crate) fn read_message(payload: &[u8]) -> Option<(String, Message)> {
             },
             code: m.code.filter(|code| !code.is_empty()),
             reason: m.reason,
-            stream: stream.unwrap_or_default(),
+            stream,
             at: m.at,
             data: Data::new(m.d),
             events: kept_events(m.events),
@@ -194,7 +202,7 @@ pub(crate) fn read_message(payload: &[u8]) -> Option<(String, Message)> {
         }),
         "$closed" => Message::Closed(read_closed(m.d)),
         "$snapshot" => Message::Snapshot(SnapshotMessage {
-            stream: stream?,
+            stream: is_whole.then_some(stream)?,
             at: m.at?,
             you: read_member(m.you?.get())?,
             members: m.members.unwrap_or_default().iter().filter_map(|member| read_member(member.get())).collect(),
@@ -206,7 +214,7 @@ pub(crate) fn read_message(payload: &[u8]) -> Option<(String, Message)> {
             size: payload.len(),
         }),
         _ => Message::Event(EventMessage {
-            stream: stream?,
+            stream: is_whole.then_some(stream)?,
             name: m.t.into_owned(),
             seq: m.seq?,
             h: m.h.unwrap_or_default(),

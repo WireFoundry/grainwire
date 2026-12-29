@@ -238,6 +238,73 @@ struct LiveTests {
         }
     }
 
+    enum Refusal: String, CaseIterable, Sendable {
+        case kicked = "the player is kicked"
+        case closed = "the room is closed"
+        case createdAgain = "the room is created again"
+        case createdAgainAndSnapshotLost = "the room is created again and its first snapshot is lost"
+    }
+
+    @Test(arguments: Refusal.allCases)
+    func `C44 reports an unknown outcome when a command ran and only its second copy was refused`(
+        what: Refusal
+    ) async throws {
+        let isThere = what == .createdAgain || what == .createdAgainAndSnapshotLost
+        try await live { app in
+            let id = newRoom()
+            let alice = try await app.open("alice")
+            // The command is sent again after the reconnect and not before: the reconnect waits for the test, and the retry
+            // interval is longer than the test.
+            let tokens = Box(0)
+            let mayReconnect = Box(false)
+            let bob = try await app.open("bob") {
+                $0.retryInterval = .seconds(60)
+                $0.connectTimeout = .seconds(60)
+                $0.token = {
+                    tokens.change { $0 += 1 }
+                    if tokens.value > 1 { try await until("bob may reconnect") { mayReconnect.value } }
+                    return "any"
+                }
+            }
+            let aliceRoom = try await alice.join("counter", id: id, create: true)
+            let bobRoom = try await bob.join("counter", id: id)
+            let aliceSees = Seen(aliceRoom)
+
+            // The command runs, and its reply is lost.
+            try await app.host.drop(bob, "$reply", 1)
+            let adding = Task { try await bobRoom.add(5) }
+            try await until("the command to run") { aliceSees.values.value.last == 5 }
+            if what == .kicked {
+                try await aliceRoom.request("kick", ["player": "bob"])
+                try await until("bob is told") { bobRoom.isClosed }
+            }
+
+            try await app.host.disconnect(bob)
+            try await until("bob notices the drop") { bob.state == .reconnecting }
+            if what != .kicked {
+                try await aliceRoom.request("close")
+                try await until("alice is told") { aliceRoom.isClosed }  // until then, joining gives her the old room
+            }
+
+            if isThere { _ = try await alice.join("counter", id: id, create: true, options: ["start": 100]) }
+            // The user channel has a snapshot of its own.
+            if what == .createdAgainAndSnapshotLost { try await app.host.drop(bob, "$snapshot", 2) }
+            mayReconnect.value = true
+
+            let error = await #expect(throws: GrainWireError.self) { try await adding.value }
+            guard case .outcomeUnknown(_, .failed(let code, _)) = error else {
+                return #expect(Bool(false), "\(String(describing: error))")
+            }
+            #expect(code == (isThere ? "stale-room" : "not-joined"))
+            #expect(bobRoom.isClosed == !isThere)
+            if !isThere { return }
+
+            // The command did not run in the room that has taken the other's place, and bob follows that one.
+            try await until("bob has the state of the new room") { try bobRoom.view(as: Counter.self).value == 100 }
+            #expect(try await bobRoom.add() == 101)
+        }
+    }
+
     @Test
     func `C10 finishes a request that was in flight when the connection dropped`() async throws {
         try await live { app in

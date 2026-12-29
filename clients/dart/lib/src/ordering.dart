@@ -94,6 +94,9 @@ final class OrderingEngine {
   List<EventMessage> _buffer = [];
   int _bufferedBytes = 0;
   int? _waitingSince;
+
+  /// The incarnation the server said the client is in now, while no snapshot of it has arrived.
+  String? _expected;
   int _lastSyncAt = _never;
   int _lastActivityAt;
 
@@ -121,9 +124,15 @@ final class OrderingEngine {
     return min(behind, idle);
   }
 
-  /// Call when a snapshot should have arrived (after a successful join) but may have been lost.
-  void expectBaseline(int now) {
-    if (!_hasBaseline) _waitingSince ??= now;
+  /// Call when a snapshot should have arrived (after a successful join) but may have been lost. [ri] is the incarnation the
+  /// server says the client is in now, if it named one: a client that follows another one has no baseline of it yet.
+  void expectBaseline(String? ri, int now) {
+    if (ri != null) _expected = ri == _ri ? null : ri;
+    if (_hasBaseline) {
+      _updateWaiting(now);
+    } else {
+      _waitingSince ??= now;
+    }
   }
 
   List<OrderingAction> receiveSnapshot(SnapshotMessage snapshot, int now) {
@@ -184,6 +193,7 @@ final class OrderingEngine {
   /// Returns what to apply: nothing, unless a snapshot was held back for the answer to this sync and can be applied now.
   List<OrderingAction> confirmInSync(int now) {
     _lastActivityAt = now;
+    _expected = null;
 
     // Anything held from another epoch or incarnation is stale, because the server just confirmed which stream is
     // current. Keeping it would make the client ask for a sync again and again. Later events of this stream were sent
@@ -208,13 +218,16 @@ final class OrderingEngine {
   /// The server answered a sync with "resynced": just before, it sent a snapshot of the stream that is current, and the
   /// reply says which one ([sent]). If that very snapshot was refused because it belongs to a stream the client had
   /// left, the client was wrong about which of the two streams is over (it had followed a late snapshot of an epoch it
-  /// had never seen), and the snapshot is applied after all.
+  /// had never seen), and the snapshot is applied after all. A snapshot of an incarnation the client does not follow yet was
+  /// lost: the client asks for it again soon.
   List<OrderingAction> confirmResynced(SentSnapshot sent, int now) {
     // That a refused snapshot arrived after the sync was sent does not make it the answer: the answer can be lost, and
     // a late snapshot of the stream that really is over can arrive in its place. So it has to be the snapshot the reply
     // names, and a reply that names none (an older server) overrides nothing. Only the last snapshot to arrive is kept.
+    expectBaseline(sent.ri, now);
     final refused = _refused;
     if (refused == null || refused.ri != sent.ri || refused.se != sent.se || refused.at != sent.at) return _nothing;
+
     if (_couldHideKeptEvents(refused)) {
       // The sync named no place, since the client has seen no kept event. The next one does, and tick sends it.
       _held = refused;
@@ -282,6 +295,7 @@ final class OrderingEngine {
     }
 
     _refused = null;
+    if (snapshot.ri == _expected) _expected = null;
     _ri = snapshot.ri;
     _se = snapshot.se;
     _position = snapshot.at;
@@ -333,7 +347,7 @@ final class OrderingEngine {
   }
 
   void _updateWaiting(int now) {
-    if (_buffer.isEmpty) {
+    if (_buffer.isEmpty && _expected == null) {
       _waitingSince = null;
     } else {
       _waitingSince ??= now;

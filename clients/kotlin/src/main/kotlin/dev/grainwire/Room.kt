@@ -116,6 +116,12 @@ public class Room internal constructor(
 
     /** The user channel was taken away on the server: its place is no use in the channel that replaces it. */
     private var placeLost = false
+
+    /**
+     * The incarnation of the room this client is in, as the server last said with a reply or a snapshot. The engine is behind
+     * it while the snapshot of a room that was created anew is on its way, or lost.
+     */
+    private var incarnation: String? = null
     private var syncing = false
     private val syncWaiters = ArrayList<() -> Unit>()
 
@@ -234,8 +240,8 @@ public class Room internal constructor(
      * Throws [RejectedException] when the room refused it, [RoomException] when it could not be processed, and
      * [OutcomeUnknownException] when no reply arrived within [timeout] ([GrainWireOptions.requestTimeout] when it is null,
      * 5 minutes at most), or before the client was closed. It is sent again with the same command id until then, so it
-     * cannot run twice. Throws [NotConnectedException], [RoomClosedException] and [NotSentException] when it was not sent at
-     * all.
+     * cannot run twice. That is thrown too when one copy was refused and another may have run. Throws
+     * [NotConnectedException], [RoomClosedException] and [NotSentException] when it was not sent at all.
      *
      * When the caller is cancelled, the client stops waiting; the command may still be applied.
      */
@@ -244,12 +250,14 @@ public class Room internal constructor(
         val wait = timeout?.let { patience(it, "timeout") } ?: settings.requestTimeout
         return client.onLane { outcome ->
             ensureOpen()
+            val ri = engine.current.ri
             val body: JsonObjectBuilder.() -> Unit = {
-                engine.current.ri?.let { put("ri", it) }
+                ri?.let { put("ri", it) }
                 data?.let { put("d", it) }
             }
-            val pending = client.request(RequestKind.COMMAND, key, "cmd/$name", body, wait) { reply, error ->
-                if (reply != null) outcome.completeWith(interpret(reply)) else outcome.completeExceptionally(error!!)
+            val refused = { refusal: ReplyMessage -> closeIfGone(refusal, ri) }
+            val pending = client.request(RequestKind.COMMAND, key, "cmd/$name", body, wait, refused) { reply, error ->
+                if (reply != null) outcome.completeWith(reply.result()) else outcome.completeExceptionally(error!!)
             }
             return@onLane { client.abandon(pending) }
         }
@@ -363,13 +371,15 @@ public class Room internal constructor(
 
     internal val isReady: Boolean get() = engine.ready
 
-    internal fun joined() {
+    /** The server has accepted a join, to the incarnation [ri] of the room when its reply names one. */
+    internal fun joined(ri: String?) {
         attached = true
         placeLost = false
         joinedOnce = true
         rejoinDelay = settings.reconnectDelay
         nextRejoinAt = null
-        engine.expectBaseline(client.clock.now())
+        incarnation = ri ?: incarnation
+        engine.expectBaseline(ri, client.clock.now())
         watchEngine()
         // What waited for the room goes out now, under its original command ids.
         client.sendWaitingCommands(key)
@@ -468,12 +478,13 @@ public class Room internal constructor(
 
             // No reply in time. If the connection is gone, the reconnect joins again; if it is up, the room tries again later.
             reply == null -> retryRejoinLater()
-            reply.status == ReplyMessage.OK -> joined()
+            reply.status == ReplyMessage.OK -> joined(reply.ri)
             reply.code == "room-not-found" -> close(ClosedInfo(ClosedReason.LOST))
-            reply.status == ReplyMessage.REJECTED || reply.code == "not-member" ->
+            (reply.status == ReplyMessage.REJECTED && !reply.isPassingLimit) || reply.code == "not-member" ->
                 close(ClosedInfo(ClosedReason.REMOVED, reply.reason))
 
-            // "unavailable" and the like: the room could not be reached just now (a silo is recovering, say).
+            // "unavailable" and the like: the room could not be reached just now (a silo is recovering, say), or the client
+            // joined too many rooms at once for the gateway's limit.
             else -> retryRejoinLater()
         }
     }
@@ -626,7 +637,10 @@ public class Room internal constructor(
         val ok = reply.status == ReplyMessage.OK
         when (reply.code) {
             "in-sync" -> if (ok) apply(engine.confirmInSync(client.clock.now()))
-            "resynced" -> if (ok) apply(engine.confirmResynced(reply.ri, reply.se, reply.at, client.clock.now()))
+            "resynced" -> if (ok) {
+                incarnation = reply.ri ?: incarnation
+                apply(engine.confirmResynced(reply.ri, reply.se, reply.at, client.clock.now()))
+            }
             "room-not-found" -> close(ClosedInfo(ClosedReason.LOST))
             "not-member" -> close(ClosedInfo(ClosedReason.REMOVED))
             "not-joined" -> {
@@ -666,6 +680,8 @@ public class Room internal constructor(
         // Pages of history asked for without a position end before what the app has been given: after a first snapshot, a new
         // incarnation or a gap, that is where this snapshot's events begin.
         if (pageIncarnation != snapshot.ri || applied.historyGap) {
+            // Not for the incarnation the app is shown already: a late snapshot of it does not say where the client is.
+            if (pageIncarnation != snapshot.ri) incarnation = snapshot.ri
             pageResets++
             pageIncarnation = snapshot.ri
             pageBefore = applied.replayed.firstOrNull()?.h ?: ((snapshot.h ?: 0) + 1)
@@ -822,7 +838,8 @@ public class Room internal constructor(
             if (reply == null) {
                 outcome.completeExceptionally(error!!)
             } else {
-                val page = interpret(reply).map {
+                closeIfGone(reply, ri)
+                val page = reply.result().map {
                     val events = reply.events.map { HistoryEvent(it.name, it.h, it.data) }
                     // A snapshot that set the starting point anew while this page was on its way wins: the page is returned,
                     // and does not move where the next ones continue.
@@ -839,16 +856,16 @@ public class Room internal constructor(
         }
     }
 
-    /** What a command's reply stands for. Some errors also mean that the room is gone. */
-    private fun interpret(reply: ReplyMessage): Result<JsonElement> {
-        if (reply.status != ReplyMessage.OK && reply.status != ReplyMessage.REJECTED) {
-            when (reply.code) {
-                "room-not-found", "stale-room" -> close(ClosedInfo(ClosedReason.LOST))
-                "not-member" -> close(ClosedInfo(ClosedReason.REMOVED))
-            }
+    /** Closes the room when the reply to a command for the incarnation [ri] says that it is gone. */
+    private fun closeIfGone(reply: ReplyMessage, ri: String?) {
+        if (reply.status == ReplyMessage.OK || reply.status == ReplyMessage.REJECTED) return
+        when (reply.code) {
+            "room-not-found" -> close(ClosedInfo(ClosedReason.LOST))
+            // A command can wait while its room is created anew. The reply then speaks of a room this client has left behind,
+            // and not of the one it is in. The snapshot of that one may be on its way still, or lost.
+            "stale-room" -> if (ri == incarnation) close(ClosedInfo(ClosedReason.LOST))
+            "not-member" -> close(ClosedInfo(ClosedReason.REMOVED))
         }
-
-        return reply.result()
     }
 
     internal fun ensureOpen() {

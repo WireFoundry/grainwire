@@ -83,8 +83,10 @@ type orderingEngine struct {
 	bufferedBytes int64
 	refused       *snapshotMessage
 
-	isWaiting      bool
-	waitingSince   time.Duration
+	isWaiting    bool
+	waitingSince time.Duration
+	// The incarnation the server said the client is in now, while no snapshot of it has arrived.
+	expected       string
 	lastSyncAt     time.Duration
 	lastActivityAt time.Duration
 
@@ -147,9 +149,18 @@ func (e *orderingEngine) historyNotGiven(start int64) {
 	}
 }
 
-// expectBaseline is for when a snapshot should have arrived (after a successful join) but may have been lost.
-func (e *orderingEngine) expectBaseline(now time.Duration) {
-	if !e.isReady() {
+// expectBaseline is for when a snapshot should have arrived (after a successful join) but may have been lost. The incarnation
+// is the one the server says the client is in now, or empty when it named none: a client that follows another one has no
+// baseline of it yet.
+func (e *orderingEngine) expectBaseline(now time.Duration, ri string) {
+	if ri == e.stream.ri {
+		e.expected = ""
+	} else if ri != "" {
+		e.expected = ri
+	}
+	if e.isReady() {
+		e.updateWaiting(now)
+	} else {
 		e.wait(now)
 	}
 }
@@ -212,6 +223,7 @@ func (e *orderingEngine) receiveEvent(event *eventMessage, now time.Duration) []
 // applied now.
 func (e *orderingEngine) confirmInSync(now time.Duration) []orderingAction {
 	e.lastActivityAt = now
+	e.expected = ""
 
 	// Anything held from another epoch or incarnation is stale, because the server just confirmed which stream is current.
 	// Keeping it would make the client ask for a sync again and again. Later events of this stream were sent after the
@@ -242,11 +254,12 @@ func (e *orderingEngine) confirmInSync(now time.Duration) []orderingAction {
 //
 // If that very snapshot was refused because it belongs to a stream the client had left, the client was wrong about which of
 // the two streams is over (it had followed a late snapshot of an epoch it had never seen), and the snapshot is applied after
-// all.
+// all. A snapshot of an incarnation the client does not follow yet was lost: the client asks for it again soon.
 func (e *orderingEngine) confirmResynced(current stream, at *int64, now time.Duration) []orderingAction {
 	// That a refused snapshot arrived after the sync was sent does not make it the answer: the answer can be lost, and a late
 	// snapshot of the stream that really is over can arrive in its place. So it has to be the snapshot the reply names, and a
 	// reply that names none (an older server) overrides nothing. Only the last snapshot to arrive is kept.
+	e.expectBaseline(now, current.ri)
 	refused := e.refused
 	if refused == nil || at == nil || refused.stream != current || refused.at != *at {
 		return nil
@@ -332,6 +345,9 @@ func (e *orderingEngine) accept(snapshot *snapshotMessage, now time.Duration) []
 	}
 	e.retired = slices.DeleteFunc(e.retired, func(s stream) bool { return s == snapshot.stream })
 	e.refused = nil
+	if snapshot.ri == e.expected {
+		e.expected = ""
+	}
 	e.stream = snapshot.stream
 	e.position = snapshot.at
 	e.dropStale()
@@ -396,7 +412,7 @@ func (e *orderingEngine) drain(actions []orderingAction) []orderingAction {
 }
 
 func (e *orderingEngine) updateWaiting(now time.Duration) {
-	if len(e.buffer) == 0 {
+	if len(e.buffer) == 0 && e.expected == "" {
 		e.isWaiting = false
 	} else {
 		e.wait(now)

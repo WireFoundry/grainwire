@@ -59,8 +59,25 @@ a handler marks: those the app does see, each one, for as long as the room keeps
   one of those runs again. In a persistent room this memory is saved with the room.
 - **A timeout means "unknown", not "rejected".** If no reply arrives in time, the client
   reports `OutcomeUnknownError`. The command may have been applied; sync to find out.
+- **A refusal means that nothing changed.** A client that sent a command more than once can be told
+  that one copy was refused while another has run, or is still running. It then waits for the other
+  replies: a success counts, and the app gets the refusal only once every copy was refused. When it
+  cannot know, it reports `OutcomeUnknownError`, with the refusal as its cause.
 - **Commands name the room they are meant for.** A command queued for a room that was since
-  closed and re-created under the same id is refused (`stale-room`).
+  closed and re-created under the same id is refused (`stale-room`). That ends only the room it was
+  meant for: a client that has joined the new one by then stays in it. This also holds before the
+  first snapshot of the new room has come. Until then the app still sees the old room, so a command
+  it sends is meant for that one, and is refused in the same way. When that snapshot is lost, the
+  client asks for it about a quarter of a second later, and again every 2 seconds until it is there.
+- **A limit fails only what certainly did not happen.** `rate-limited` and `too-many-requests` say that the
+  gateway did nothing with one request. A command or a first join that the client sent once fails with
+  them at once: nothing changed, and the app can try again a little later. When the client had sent it
+  before, an earlier copy may have arrived, so the client keeps trying by itself with the same command
+  id, until there is an outcome or the time is up (`OutcomeUnknownError`). The app need not send it again
+  meanwhile. The exception is a command of which the room has refused another copy: the rule for refusals
+  above holds for it.
+- **A limit ends no room.** When a client with many rooms reconnects and the gateway refuses some of its
+  joins for their rate, the client joins those rooms again a little later.
 
 ## Events for server code
 
@@ -87,7 +104,7 @@ Not promised:
 So the app subscribes, then reads the room, then follows the events; it begins again when the subscription ends as `Overflow`
 or `Interrupted`, and reads again after a quiet time. Subscribing or reading can fail while a silo stops, and is then tried
 again: [Rooms](rooms.md#events-for-server-code) has the whole loop. These promises need every silo to be on a version that has
-these events ([Upgrading](hosting.md#upgrading-from-010-preview1)). An app that needs every event keeps them in the room's state.
+these events ([Upgrading](hosting.md#events-for-server-code-from-010-preview1)). An app that needs every event keeps them in the room's state.
 
 ## What can still be lost
 

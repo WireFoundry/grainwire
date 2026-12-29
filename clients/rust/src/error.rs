@@ -22,11 +22,14 @@ pub enum Error {
         /// More about it, when the server gave any.
         reason: Option<String>,
     },
-    /// No reply arrived in time, or before the client was closed. The command may or may not have been applied: this is not a
+    /// No reply arrived in time, or before the client was closed. Or the command was sent more than once and the server refused
+    /// one copy, and no reply said what became of another. The command may or may not have been applied: this is not a
     /// rejection. The room's next snapshot or events will show what happened.
     OutcomeUnknown {
         /// The id of the command, which the server's logs name.
         command_id: String,
+        /// The refusal of one of its copies, if there was any: [`Error::Rejected`] or [`Error::Room`].
+        refusal: Option<Box<Error>>,
     },
     /// Nothing was sent: there is no connection right now, the client was closed, or, for
     /// [`Room::send`](crate::Room::send), the room has not been joined again yet after a reconnect.
@@ -112,7 +115,10 @@ impl fmt::Display for Error {
         match self {
             Self::Rejected { code, reason } => describe(f, "the room refused", code, reason),
             Self::Room { code, reason } => describe(f, "the request could not be processed", code, reason),
-            Self::OutcomeUnknown { .. } => f.write_str("the outcome is unknown: no reply arrived"),
+            Self::OutcomeUnknown { refusal: None, .. } => f.write_str("the outcome is unknown: no reply arrived"),
+            Self::OutcomeUnknown { refusal: Some(refusal), .. } => {
+                write!(f, "the outcome is unknown, as only some copies of the request were refused: {refusal}")
+            }
             Self::NotConnected => f.write_str("not sent: the client or the room is not connected"),
             Self::NotSent { message } => write!(f, "not sent: {message}"),
             Self::RoomClosed { reason } => write!(f, "the room is closed ({reason})"),
@@ -127,6 +133,7 @@ impl StdError for Error {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         match self {
             Self::Connect(error) => error.source(),
+            Self::OutcomeUnknown { refusal: Some(refusal), .. } => Some(refusal.as_ref()),
             _ => None,
         }
     }

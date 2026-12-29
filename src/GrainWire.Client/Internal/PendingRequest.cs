@@ -30,7 +30,13 @@ internal sealed class PendingRequest(string commandId, RequestKind kind, string 
     /// </summary>
     public required DateTimeOffset ExpiresAt { get; init; }
 
-    public bool IsOverdue(long now, DateTimeOffset timeOfDay) => now >= Deadline || timeOfDay >= ExpiresAt;
+    /// <summary>
+    /// When a command is given up before its time is up, because only copies of earlier connections have no reply yet; null
+    /// when it is not.
+    /// </summary>
+    public long? GiveUpAt { get; set; }
+
+    public bool IsOverdue(long now, DateTimeOffset timeOfDay) => now >= Deadline || now >= GiveUpAt || timeOfDay >= ExpiresAt;
 
     public long LastSentAt { get; set; }
 
@@ -39,6 +45,30 @@ internal sealed class PendingRequest(string commandId, RequestKind kind, string 
     /// connection. While it is false, the request is known not to have left this client.
     /// </summary>
     public bool MayHaveArrived { get; set; }
+
+    /// <summary>
+    /// How many copies were handed to a connection and may have run, or may run yet: all but those the server said it
+    /// changed nothing with.
+    /// </summary>
+    public int Copies { get; set; }
+
+    /// <summary>How many copies may still be answered: those sent on the current connection that have no reply yet.</summary>
+    public int Awaited { get; set; }
+
+    /// <summary>The last refusal of a copy of a command, while another copy may have run.</summary>
+    public ReplyEnvelope? Refusal { get; set; }
+
+    /// <summary>
+    /// For a command, which can change the room: called under the client's lock with every refusal, at once, also while
+    /// another copy may still run. Null for a request whose first refusal is its answer.
+    /// </summary>
+    public Action<ReplyEnvelope>? Refused { get; init; }
+
+    /// <summary>
+    /// True for a command that is not sent again for now: one copy was refused, and the reply to another, which may still
+    /// run, is on its way. One more copy would only put off the moment at which all of them are answered.
+    /// </summary>
+    public bool IsHeld => Refusal is not null && (Awaited > 0 || GiveUpAt is not null);
 
     /// <summary>
     /// The connection the request was last sent on. Null when it was not sent, or when the gateway said that it did

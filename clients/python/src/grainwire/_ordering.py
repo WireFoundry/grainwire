@@ -87,6 +87,9 @@ class OrderingEngine:
         self._buffered_bytes = 0
         self._refused: SnapshotMessage | None = None
         self._waiting_since: int | None = None
+
+        # The incarnation the server said the client is in now, while no snapshot of it has arrived.
+        self._expected: str | None = None
         self._last_sync_at = _NEVER
         self._last_activity_at = now
 
@@ -148,9 +151,12 @@ class OrderingEngine:
         :param ri: The incarnation the server says the client is in now, when it named one. A client that follows
             another one has no baseline of it yet.
         """
-        is_of_another = ri is not None and self._stream is not None and self._stream[0] != ri
-        if (not self.is_ready or is_of_another) and self._waiting_since is None:
-            self._waiting_since = now
+        if ri is not None:
+            self._expected = None if self._stream is not None and self._stream[0] == ri else ri
+        if self.is_ready:
+            self._update_waiting(now)
+        else:
+            self._wait(now)
 
     def receive_snapshot(self, snapshot: SnapshotMessage, now: int) -> list[OrderingAction]:
         self._last_activity_at = now
@@ -194,8 +200,7 @@ class OrderingEngine:
                 return actions
 
         self._hold(event)
-        if self._waiting_since is None:
-            self._waiting_since = now
+        self._wait(now)
         return []
 
     def confirm_in_sync(self, now: int) -> list[OrderingAction]:
@@ -206,6 +211,7 @@ class OrderingEngine:
         now.
         """
         self._last_activity_at = now
+        self._expected = None
 
         # Anything held from another epoch or incarnation is stale, because the server just confirmed which stream is
         # current. Keeping it would make the client ask for a sync again and again. Later events of this stream were
@@ -233,12 +239,14 @@ class OrderingEngine:
 
         If that very snapshot was refused because it belongs to a stream the client had left, the client was wrong about
         which of the two streams is over (it had followed a late snapshot of an epoch it had never seen), and the
-        snapshot is applied after all.
+        snapshot is applied after all. A snapshot of an incarnation the client does not follow yet was lost: the
+        client asks for it again soon.
         """
         # That a refused snapshot arrived after the sync was sent does not make it the answer: the answer can be lost,
         # and a late snapshot of the stream that really is over can arrive in its place. So it has to be the snapshot
         # the reply names, and a reply that names none (an older server) overrides nothing. Only the last snapshot to
         # arrive is kept.
+        self.expect_baseline(now, ri)
         refused = self._refused
         if refused is None or (refused.ri, refused.se, refused.at) != (ri, se, at):
             return []
@@ -311,6 +319,8 @@ class OrderingEngine:
         if stream in self._retired:
             self._retired.remove(stream)
         self._refused = None
+        if snapshot.ri == self._expected:
+            self._expected = None
         self._stream = stream
         self._position = snapshot.at
         self._drop_stale()
@@ -354,7 +364,11 @@ class OrderingEngine:
             actions.append(GiveEvent(event))
 
     def _update_waiting(self, now: int) -> None:
-        if not self._buffer:
+        if self._buffer or self._expected is not None:
+            self._wait(now)
+        else:
             self._waiting_since = None
-        elif self._waiting_since is None:
+
+    def _wait(self, now: int) -> None:
+        if self._waiting_since is None:
             self._waiting_since = now

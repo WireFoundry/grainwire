@@ -2,7 +2,7 @@ import { decode as decodeMessagePack, encode as encodeMessagePack } from "@msgpa
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connect } from "../src/client.js";
 import type { ConnectOptions, GrainWireClient, Room, RoomDefinition, UserChannel, WireFormat } from "../src/client.js";
-import { ConnectError, NotConnectedError, NotSentError, OutcomeUnknownError, RejectedError, RoomClosedError } from "../src/errors.js";
+import { ConnectError, NotConnectedError, NotSentError, OutcomeUnknownError, RejectedError, RoomClosedError, RoomError } from "../src/errors.js";
 import type { EventEnvelope, PresenceData, ReplyEnvelope, SnapshotEnvelope } from "../src/protocol.js";
 
 const key = "counter/r1";
@@ -11,12 +11,12 @@ interface Counter {
   value: number;
 }
 
-function snapshotAt(at: number, value: number, se = "e1"): SnapshotEnvelope {
-  return { t: "$snapshot", room: key, ri: "i1", se, at, d: { value }, members: [], you: { player: "alice", status: "online" } };
+function snapshotAt(at: number, value: number, se = "e1", ri = "i1"): SnapshotEnvelope {
+  return { t: "$snapshot", room: key, ri, se, at, d: { value }, members: [], you: { player: "alice", status: "online" } };
 }
 
-function changed(seq: number, value: number, se = "e1"): EventEnvelope {
-  return { t: "changed", room: key, ri: "i1", se, seq, d: { value } };
+function changed(seq: number, value: number, se = "e1", ri = "i1"): EventEnvelope {
+  return { t: "changed", room: key, ri, se, seq, d: { value } };
 }
 
 const snapshot = snapshotAt(0, 0);
@@ -113,8 +113,8 @@ async function connected(options: Partial<ConnectOptions> = {}, maximumQoS?: num
 }
 
 /** A connected client that has joined the room and has its first snapshot. */
-async function joined(first: SnapshotEnvelope = snapshot): Promise<{ client: GrainWireClient; room: Room<Counter> }> {
-  const client = await connected();
+async function joined(first: SnapshotEnvelope = snapshot, options: Partial<ConnectOptions> = {}): Promise<{ client: GrainWireClient; room: Room<Counter> }> {
+  const client = await connected(options);
   const joining = client.join<Counter>("counter", "r1");
   await deliver(first);
   await reply(await untilSent("sys/join", 1), { status: "ok", code: "joined" });
@@ -1830,5 +1830,389 @@ describe("a room joined through its definition", () => {
     await expect(c.join({} as RoomDefinition<CounterContract>, "r1")).rejects.toBeInstanceOf(RangeError);
     await expect(c.join(undefined as unknown as RoomDefinition<CounterContract>, "r1")).rejects.toBeInstanceOf(RangeError);
     expect(sent("sys/join")).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------- refusals
+
+/** The server's refusal with this code. */
+function refusalWith(code: string): Pick<ReplyEnvelope, "status" | "code"> {
+  const isRejected = ["nope", "forbidden", "rate-limited", "too-many-requests"].includes(code);
+  return { status: isRejected ? "rejected" : "error", code };
+}
+
+/** Follows a request: whether it is over, and its result or its error. */
+function followed<T>(request: Promise<T>): { over: boolean; value: unknown } {
+  const outcome = { over: false, value: undefined as unknown };
+  const end = (value: unknown): void => {
+    outcome.over = true;
+    outcome.value = value;
+  };
+  void request.then(end, end);
+  return outcome;
+}
+
+/** The code of the refusal the app was told, which says that nothing changed. */
+function refusedWith(outcome: { over: boolean; value: unknown }): string {
+  expect(outcome.over).toBe(true);
+  const { value } = outcome;
+  if (value instanceof RejectedError || value instanceof RoomError) return value.code;
+  return expect.fail(`Not a refusal: ${String(value)}`);
+}
+
+/** The code of the refusal beside the unknown outcome the app was told. */
+function unknownAfter(outcome: { over: boolean; value: unknown }, command: Published): string {
+  expect(outcome.over).toBe(true);
+  expect(outcome.value).toBeInstanceOf(OutcomeUnknownError);
+  const error = outcome.value as OutcomeUnknownError;
+  expect(error.commandId).toBe(command.cmd);
+  return refusedWith({ over: true, value: error.cause });
+}
+
+/** Joins the room again on a new connection, with nothing changed in it. */
+async function joinedAgain(): Promise<void> {
+  await reconnected();
+  const rejoin = await untilSent("sys/join", 2);
+  await deliver(snapshot);
+  await reply(rejoin, { status: "ok", code: "joined" });
+}
+
+// The server refuses with the first six before it looks whether it knows the command id, and with the others after it.
+const refusals = ["room-not-found", "stale-room", "not-member", "forbidden", "unknown-command", "unknown-room-type", "nope", "handler-error", "not-committed"];
+const limits = ["rate-limited", "too-many-requests"];
+
+describe("a command of which a copy is refused", () => {
+  it.each(refusals)("C44: changed nothing when it was sent once (%s)", async (code) => {
+    const { room } = await joined();
+    const adding = followed(room.request("add"));
+    await reply(await untilSent("cmd/add", 1), refusalWith(code));
+    expect(refusedWith(adding)).toBe(code);
+  });
+
+  it("fails at once although the app's handler throws when it hears that the room is gone", async () => {
+    const { room } = await joined();
+    room.onClosed(() => {
+      throw new Error("the app's own fault");
+    });
+    const adding = followed(room.request("add"));
+    await expect(reply(await untilSent("cmd/add", 1), refusalWith("not-member"))).rejects.toThrow("the app's own fault");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(refusedWith(adding)).toBe("not-member");
+  });
+
+  it.each(refusals)("C44: succeeds when the other copy runs (%s)", async (code) => {
+    const { room } = await joined();
+    const adding = followed(room.request("add"));
+
+    // The first copy takes longer than the retry interval and fails then. The second one is running meanwhile.
+    const second = await untilSent("cmd/add", 2);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await reply(second, refusalWith(code));
+    expect(adding.over).toBe(false);
+
+    // The app hears at once of a room that is gone, and the command still gets its own reply.
+    expect(room.closed).toBe(["room-not-found", "stale-room", "not-member"].includes(code));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(sent("cmd/add").length).toBe(2);
+    await reply(second, { status: "ok", d: 5 });
+    expect(adding).toEqual({ over: true, value: 5 });
+  });
+
+  it.each(refusals)("C44: changed nothing when every copy is refused (%s)", async (code) => {
+    const { room } = await joined();
+    const adding = followed(room.request("add"));
+    const second = await untilSent("cmd/add", 2);
+    await reply(second, refusalWith("handler-error"));
+    expect(adding.over).toBe(false);
+    await reply(second, refusalWith(code));
+    expect(refusedWith(adding)).toBe(code);
+  });
+
+  it.each(refusals)("C44: has an unknown outcome when the other copy gets no reply (%s)", async (code) => {
+    const { room } = await joined(snapshot, { requestTimeoutMs: 10_000 });
+    const adding = followed(room.request("add"));
+    const second = await untilSent("cmd/add", 2);
+    await reply(second, refusalWith(code));
+    await vi.advanceTimersByTimeAsync(6_800);
+    expect(adding.over).toBe(false);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(unknownAfter(adding, second)).toBe(code);
+  });
+
+  it.each(refusals)("C44: has an unknown outcome soon when only a copy of the connection before has no reply (%s)", async (code) => {
+    const { room } = await joined();
+    const adding = followed(room.request("add"));
+    await untilSent("cmd/add", 1);
+    await joinedAgain();
+    const second = await untilSent("cmd/add", 2);
+    await reply(second, refusalWith(code));
+
+    // The gateway can pass on a reply to the first copy.
+    await vi.advanceTimersByTimeAsync(2_800);
+    expect(adding.over).toBe(false);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(unknownAfter(adding, second)).toBe(code);
+  });
+
+  it.each([{ runs: true }, { runs: false }])("C44: waits for the last copy after the gateway passed on a reply from the connection before (it runs: $runs)", async ({ runs }) => {
+    const { room } = await joined();
+    const adding = followed(room.request("add"));
+    const first = await untilSent("cmd/add", 1);
+    await joinedAgain();
+    const second = await untilSent("cmd/add", 2);
+    await reply(first, refusalWith("not-committed"));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(adding.over).toBe(false);
+    await reply(second, runs ? { status: "ok", d: 5 } : refusalWith("nope"));
+    if (runs) expect(adding).toEqual({ over: true, value: 5 });
+    else expect(refusedWith(adding)).toBe("nope");
+  });
+
+  it("C44: does not count a reply passed on before it is sent again for the copies after it", async () => {
+    const { room } = await joined(snapshot, { requestTimeoutMs: 20_000 });
+    const adding = followed(room.request("add"));
+    const first = await untilSent("cmd/add", 1);
+    await reconnected();
+    await reply(first, { status: "error", code: "unavailable" });
+    await deliver(snapshot);
+    await reply(await untilSent("sys/join", 2), { status: "ok", code: "joined" });
+    const third = await untilSent("cmd/add", 3);
+    await reply(third, refusalWith("not-committed"));
+
+    // One of the two copies on this connection has no reply yet.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(adding.over).toBe(false);
+    await reply(third, { status: "ok", d: 5 });
+    expect(adding).toEqual({ over: true, value: 5 });
+  });
+
+  it.each(["not-joined", ...limits].flatMap((code) => [["not-committed", code], [code, "not-committed"]]))("C44: has the same outcome whichever comes first (%s, then %s)", async (...answers) => {
+    const { room } = await joined();
+    const adding = followed(room.request("add"));
+    await untilSent("cmd/add", 1);
+    await joinedAgain();
+    const third = await untilSent("cmd/add", 3);
+    for (const answer of answers) await reply(third, refusalWith(answer));
+    await vi.advanceTimersByTimeAsync(2_800);
+    expect(adding.over).toBe(false);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(unknownAfter(adding, third)).toBe("not-committed");
+    expect(sent("cmd/add").length).toBe(3);
+  });
+
+  it("is sent again on the next connection", async () => {
+    const { room } = await joined();
+    const adding = followed(room.request("add"));
+    const second = await untilSent("cmd/add", 2);
+    await reply(second, refusalWith("not-committed"));
+    await joinedAgain();
+    const third = await untilSent("cmd/add", 3);
+    expect(third.cmd).toBe(second.cmd);
+    await reply(third, { status: "ok", d: 5 });
+    expect(adding).toEqual({ over: true, value: 5 });
+  });
+
+  it("is sent again when the room cannot be reached for the other", async () => {
+    const { room } = await joined();
+    const adding = followed(room.request("add"));
+    const second = await untilSent("cmd/add", 2);
+    await reply(second, refusalWith("not-committed"));
+    await vi.advanceTimersByTimeAsync(4_000);
+    await reply(second, { status: "error", code: "unavailable" });
+    const third = await untilSent("cmd/add", 3);
+    expect(third.at - second.at).toBeLessThanOrEqual(4_200);
+
+    // The copy for which the room could not be reached may have run.
+    await reply(third, refusalWith("nope"));
+    await vi.advanceTimersByTimeAsync(3_100);
+    expect(unknownAfter(adding, second)).toBe("nope");
+  });
+
+  it.each(["not-joined", ...limits])("C44: changed nothing when the gateway did nothing with the other (%s)", async (code) => {
+    const { room } = await joined();
+    const adding = followed(room.request("add"));
+    const second = await untilSent("cmd/add", 2);
+    await reply(second, refusalWith("not-committed"));
+    await reply(second, refusalWith(code));
+    expect(refusedWith(adding)).toBe("not-committed");
+    expect(room.closed).toBe(false);
+    expect(sent("sys/join").length).toBe(code === "not-joined" ? 2 : 1);
+  });
+
+  it("has an unknown outcome when its room closed while the client was away", async () => {
+    const { room } = await joined();
+    const adding = followed(room.request("add"));
+    await untilSent("cmd/add", 1);
+    await reconnected();
+    await reply(await untilSent("sys/join", 2), refusalWith("room-not-found"));
+    const second = await untilSent("cmd/add", 2);
+    await reply(second, refusalWith("not-joined"));
+    await vi.advanceTimersByTimeAsync(3_100);
+    expect(unknownAfter(adding, second)).toBe("not-joined");
+    expect(room.closedReason).toBe("lost");
+  });
+
+  it("changed nothing when the gateway did nothing with the copy before it", async () => {
+    const { room } = await joined();
+    const adding = followed(room.request("add"));
+    await reply(await untilSent("cmd/add", 1), refusalWith("not-joined"));
+    await deliver(snapshot);
+    await reply(await untilSent("sys/join", 2), { status: "ok", code: "joined" });
+    await reply(await untilSent("cmd/add", 2), refusalWith("not-member"));
+    expect(refusedWith(adding)).toBe("not-member");
+  });
+
+  it("has an unknown outcome, with the refusal as its cause, when the client is closed", async () => {
+    const opened = await joined();
+    const adding = followed(opened.room.request("add"));
+    const second = await untilSent("cmd/add", 2);
+    await reply(second, refusalWith("nope"));
+    await opened.client.close();
+    expect(unknownAfter(adding, second)).toBe("nope");
+  });
+});
+
+describe("a page of history that is refused", () => {
+  it("says why, however often it was asked for", async () => {
+    const { room } = await joined();
+    const reading = followed(room.history());
+    await reply(await untilSent("sys/history", 2), refusalWith("not-member"));
+    expect(refusedWith(reading)).toBe("not-member");
+    expect(room.closedReason).toBe("removed");
+  });
+});
+
+describe("a room that was created again", () => {
+  const createdAgain = snapshotAt(0, 100, "e1", "i2");
+  const inNewRoom = { ri: "i2", se: "e1", at: 0 };
+
+  it.each([
+    { mayHaveRun: false, isLost: false },
+    { mayHaveRun: false, isLost: true },
+    { mayHaveRun: true, isLost: false },
+    { mayHaveRun: true, isLost: true },
+  ])("C45: is not ended by a command of the room it replaces (may have run: $mayHaveRun, snapshot lost: $isLost)", async ({ mayHaveRun, isLost }) => {
+    const { room } = await joined();
+    const seen = watch(room);
+    let adding = followed(room.request("add"));
+    const first = await untilSent("cmd/add", 1);
+    if (mayHaveRun) await reconnected();
+    else await reply(first, refusalWith("not-joined"));
+    const rejoin = await untilSent("sys/join", 2);
+    if (!isLost) await deliver(createdAgain);
+    await reply(rejoin, { status: "ok", code: "joined", ...inNewRoom });
+    const second = await untilSent("cmd/add", 2);
+    expect(second.body.ri).toBe("i1");
+    await reply(second, refusalWith("stale-room"));
+    const stale = adding;
+    expect(stale.over).toBe(!mayHaveRun);
+    expect(room.closed).toBe(false);
+
+    if (isLost) {
+      // A command the app makes now is meant for what it sees, the old room. It changes nothing and ends nothing.
+      adding = followed(room.request("add"));
+      const third = await untilSent("cmd/add", 3);
+      expect(third.body.ri).toBe("i1");
+      await reply(third, refusalWith("stale-room"));
+      expect(refusedWith(adding)).toBe("stale-room");
+      expect(room.closed).toBe(false);
+
+      // The room asks for the snapshot soon, and again when that one is lost too.
+      const firstSync = await untilSent("sys/sync", 1);
+      expect(firstSync.at - second.at).toBeLessThanOrEqual(400);
+      await reply(firstSync, { status: "ok", code: "resynced", ...inNewRoom });
+      const secondSync = await untilSent("sys/sync", 2);
+      expect(secondSync.at - firstSync.at).toBeLessThanOrEqual(2_200);
+      await deliver(createdAgain);
+      await reply(secondSync, { status: "ok", code: "resynced", ...inNewRoom });
+    }
+
+    await deliver(changed(1, 101, "e1", "i2"));
+    expect(seen).toEqual(["S0", "S100", "E101#1"]);
+
+    // The new room takes commands, and one that finds it gone ends it.
+    const commands = sent("cmd/add").length;
+    adding = followed(room.request("add"));
+    const command = await untilSent("cmd/add", commands + 1);
+    expect(command.body.ri).toBe("i2");
+    await reply(command, { status: "ok", d: 102 });
+    expect(adding).toEqual({ over: true, value: 102 });
+    adding = followed(room.request("add"));
+    await reply(await untilSent("cmd/add", commands + 2), refusalWith("stale-room"));
+    expect(refusedWith(adding)).toBe("stale-room");
+    expect(room.closedReason).toBe("lost");
+    await vi.advanceTimersByTimeAsync(3_100);
+    expect(mayHaveRun ? unknownAfter(stale, second) : refusedWith(stale)).toBe("stale-room");
+  });
+
+  it("C45: is known from a sync whose snapshot is lost", async () => {
+    const { room } = await joined();
+    const seen = watch(room);
+    const syncing = room.sync();
+    const sync = await untilSent("sys/sync", 1);
+    await reply(sync, { status: "ok", code: "resynced", ...inNewRoom });
+    await syncing;
+    const adding = followed(room.request("add"));
+    await reply(await untilSent("cmd/add", 1), refusalWith("stale-room"));
+    expect(refusedWith(adding)).toBe("stale-room");
+    expect(room.closed).toBe(false);
+    const again = await untilSent("sys/sync", 2);
+    expect(again.at - sync.at).toBeLessThanOrEqual(400);
+    await deliver(createdAgain);
+    await reply(again, { status: "ok", code: "resynced", ...inNewRoom });
+    expect(seen).toEqual(["S0", "S100"]);
+  });
+});
+
+describe("a limit of the gateway", () => {
+  it.each(limits)("C46: has a command that may have run sent again until its time is up (%s)", async (code) => {
+    const { room } = await joined();
+    let adding = followed(room.request("add"));
+    const second = await untilSent("cmd/add", 2);
+    await reply(second, refusalWith(code));
+    const third = await untilSent("cmd/add", 3);
+    expect(third.cmd).toBe(second.cmd);
+    expect(third.at - second.at).toBeGreaterThanOrEqual(3_000);
+    expect(third.at - second.at).toBeLessThanOrEqual(3_100);
+    await reply(third, { status: "ok", d: 5 });
+    expect(adding).toEqual({ over: true, value: 5 });
+
+    // While the limit lasts, its time runs out like that of any other.
+    adding = followed(room.request("add"));
+    for (let copy = 5; copy < 9; copy++) await reply(await untilSent("cmd/add", copy), refusalWith(code));
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(adding.value).toBeInstanceOf(OutcomeUnknownError);
+  });
+
+  it.each(limits)("C46: refuses a command that was sent once (%s)", async (code) => {
+    const { room } = await joined();
+    const adding = followed(room.request("add"));
+    await reply(await untilSent("cmd/add", 1), refusalWith(code));
+    expect(refusedWith(adding)).toBe(code);
+  });
+
+  it.each(limits)("C46: has a join that may have been accepted sent again (%s)", async (code) => {
+    const client = await connected();
+    const joining = followed(client.join<Counter>("counter", "r1"));
+    await reply(await untilSent("sys/join", 2), refusalWith(code));
+    expect(joining.over).toBe(false);
+    const third = await untilSent("sys/join", 3);
+    await deliver(snapshot);
+    await reply(third, { status: "ok", code: "joined" });
+    expect((joining.value as Room<Counter>).view).toEqual({ value: 0 });
+  });
+
+  it.each(limits)("C46: has a room joined again later (%s)", async (code) => {
+    const { room } = await joined({ ...snapshot, h: 4 });
+    await reconnected();
+    const second = await untilSent("sys/join", 2);
+    await reply(second, refusalWith(code));
+    expect(room.closed).toBe(false);
+    const third = await untilSent("sys/join", 3);
+    expect(third.cmd).not.toBe(second.cmd);
+    expect(third.body).toEqual({ cmd: third.cmd, create: false, ri: "i1", h: 4 });
+    await deliver({ ...snapshot, h: 4, after: 4 });
+    await reply(third, { status: "ok", code: "joined" });
+    room.send("add");
   });
 });

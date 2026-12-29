@@ -14,10 +14,12 @@ extension ClientCore {
         let timeout = try timeout?.patience(for: "timeout") ?? settings.requestTimeout
         let room = bound.value(on: self)
         return try await outcome { (outcome: Outcome<RawJSON>) in
+            let ri = room.engine.current.ri
             let request = request(
-                .command, room: room.key, path: "cmd/\(name)", body: try command(data, in: room), timeout: timeout
+                .command, room: room.key, path: "cmd/\(name)", body: try command(data, in: room), timeout: timeout,
+                refused: { self.closeIfGone(room, $0, ri: ri) }
             ) { result in
-                outcome.complete(result.flatMap { self.interpret($0, in: room) })
+                outcome.complete(result.flatMap(\.result))
             }
             outcome.onCancel = { self.abandon(request) }
         }
@@ -128,7 +130,8 @@ extension ClientCore {
         ) { result in
             page.complete(
                 result.flatMap { reply in
-                    self.interpret(reply, in: room).map { _ in
+                    self.closeIfGone(room, reply, ri: ri)
+                    return reply.result.map { _ in
                         let events = reply.events.map { HistoryEvent(name: $0.name, position: $0.h, data: $0.data) }
                         // A snapshot that set the starting point anew while this page was on its way wins: the page is
                         // returned, and does not move where the next ones continue.
@@ -143,16 +146,17 @@ extension ClientCore {
         page.onCancel = { self.abandon(request) }
     }
 
-    /// What a command's reply stands for. Some errors also mean that the room is gone.
-    private func interpret(_ reply: ReplyMessage, in room: RoomState) -> Result<RawJSON, any Error> {
-        if reply.status == .error {
-            switch reply.code {
-            case "room-not-found", "stale-room": close(room, ClosedInfo(reason: .lost))
-            case "not-member": close(room, ClosedInfo(reason: .removed))
-            default: break
-            }
+    /// Closes the room when the reply to a command for the incarnation `ri` says that it is gone.
+    private func closeIfGone(_ room: RoomState, _ reply: ReplyMessage, ri: String?) {
+        guard reply.status == .error else { return }
+        switch reply.code {
+        case "room-not-found": close(room, ClosedInfo(reason: .lost))
+        // A command can wait while its room is created anew. The reply then speaks of a room this client has left behind, and
+        // not of the one it is in. The snapshot of that one may be on its way still, or lost.
+        case "stale-room" where ri == room.incarnation: close(room, ClosedInfo(reason: .lost))
+        case "not-member": close(room, ClosedInfo(reason: .removed))
+        default: break
         }
-        return reply.result
     }
 
     private func requireOpen(_ room: RoomState) throws {

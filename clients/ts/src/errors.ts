@@ -23,12 +23,18 @@ export class RoomError extends Error {
 }
 
 /**
- * No reply arrived in time, or before the client was closed. The command may or may not have been applied: this is not
- * a rejection. The room's next snapshot or events will show what happened.
+ * No reply arrived in time, or before the client was closed. Or the command was sent more than once and the server
+ * refused one copy, and no reply said what became of another: `cause` is the refusal then, a RejectedError or a
+ * RoomError. The command may or may not have been applied: this is not a rejection. The room's next snapshot or events
+ * will show what happened.
  */
 export class OutcomeUnknownError extends Error {
-  constructor(readonly commandId: string) {
-    super("No reply arrived; the outcome of the request is unknown.");
+  constructor(
+    readonly commandId: string,
+    // Not ErrorOptions: an app that compiles with a "lib" before ES2022 does not have that type.
+    options?: { cause?: unknown },
+  ) {
+    super(options?.cause === undefined ? "No reply arrived; the outcome of the request is unknown." : "Only some copies of the request were refused; its outcome is unknown.", options);
     this.name = "OutcomeUnknownError";
   }
 }

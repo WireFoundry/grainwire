@@ -18,12 +18,13 @@ func snapshot(
     h: Int? = nil,
     after: Int? = nil,
     missed: [(h: Int, value: Int)]? = nil,
-    gap: Bool = false
+    gap: Bool = false,
+    ri: String = "i1"
 ) -> JSON {
     JSON([
         "t": "$snapshot",
         "room": .string(roomKey),
-        "ri": "i1",
+        "ri": .string(ri),
         "se": .string(se),
         "at": .integer(at),
         "d": value(number),
@@ -36,11 +37,11 @@ func snapshot(
     ])
 }
 
-func changed(_ seq: Int, _ number: Int, se: String = "e1", h: Int? = nil) -> JSON {
+func changed(_ seq: Int, _ number: Int, se: String = "e1", h: Int? = nil, ri: String = "i1") -> JSON {
     JSON([
         "t": "changed",
         "room": .string(roomKey),
-        "ri": "i1",
+        "ri": .string(ri),
         "se": .string(se),
         "seq": .integer(seq),
         "h": h.map(JSON.integer),

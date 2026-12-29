@@ -736,6 +736,73 @@ func Test_C24_pages_the_history_of_a_new_client_on_from_its_catch_up_however_ear
 	equal(t, "read", read, []string{"2g2", "1g1"})
 }
 
+func Test_C44_reports_an_unknown_outcome_when_a_command_ran_and_only_its_second_copy_was_refused(t *testing.T) {
+	const isKicked, isClosed = "the player is kicked", "the room is closed"
+	const isCreatedAgain = "the room is created again"
+	const snapshotIsLost = "the room is created again and its first snapshot is lost"
+	for _, what := range []string{isKicked, isClosed, isCreatedAgain, snapshotIsLost} {
+		t.Run(what, func(t *testing.T) {
+			app := live(t)
+			id := newID()
+			// The command is sent again after the reconnect and not before: the reconnect waits for the test, and the retry
+			// interval is longer than the test.
+			var tokens guarded[int]
+			mayReconnect := make(chan struct{})
+			bob := app.open("bob", Options{RetryInterval: time.Minute, Token: func(ctx context.Context) (string, error) {
+				tokens.change(func(count *int) { *count++ })
+				if tokens.get() > 1 {
+					select {
+					case <-mayReconnect:
+					case <-ctx.Done():
+					}
+				}
+				return "any", ctx.Err()
+			}})
+			alice := app.open("alice", Options{})
+			aliceRoom, bobRoom := app.create(alice, "counter", id), app.join(bob, "counter", id, JoinOptions{})
+			aliceSees := seeing(aliceRoom)
+
+			// The command runs, and its reply is lost.
+			app.server.drop(t, bob, "$reply", 1)
+			adding := begin(func() (struct{}, error) { return struct{}{}, bobRoom.Request(t.Context(), "add", amount(5), nil) })
+			until(t, "the command to run", func() bool { return aliceSees.values.last() == 5 })
+			if what == isKicked {
+				app.do(aliceRoom, "kick", map[string]string{"player": "bob"})
+				until(t, "bob is told", func() bool { return bobRoom.ClosedReason() != "" })
+			}
+			app.server.disconnect(t, bob)
+			until(t, "bob notices the drop", func() bool { return bob.State() == Reconnecting })
+			if what != isKicked {
+				app.do(aliceRoom, "close", nil)
+				// Until then, joining gives her the old room.
+				until(t, "alice is told", func() bool { return aliceRoom.ClosedReason() != "" })
+			}
+			roomIsThere := what == isCreatedAgain || what == snapshotIsLost
+			if roomIsThere {
+				app.join(alice, "counter", id, JoinOptions{Create: true, Settings: map[string]int{"start": 100}})
+			}
+			if what == snapshotIsLost {
+				app.server.drop(t, bob, "$snapshot", 2) // that of the user channel is the other one
+			}
+			check(t, "the command waits", !adding.isOver())
+			close(mayReconnect)
+
+			until(t, "the command is over", adding.isOver)
+			refusal := codeOf(t, failsWith[*OutcomeUnknownError](t, adding.failed(t)).Refusal)
+			if !roomIsThere {
+				equal(t, "refusal", refusal, "not-joined")
+				check(t, "the room is closed", bobRoom.ClosedReason() != "")
+				return
+			}
+			// The command did not run in the room that has taken the other's place, and bob follows that one.
+			equal(t, "refusal", refusal, "stale-room")
+			equal(t, "reason", bobRoom.ClosedReason(), ClosedReason(""))
+			until(t, "bob has the state of the new room", func() bool { return valueOf(bobRoom.Snapshot().View) == 100 })
+			equal(t, "result", app.request(bobRoom, "add", one), 101)
+		})
+	}
+}
+
 func Test_comes_back_with_its_rooms_after_pause_and_resume_and_keeps_its_seat(t *testing.T) {
 	app := live(t)
 	id := newID()
