@@ -7,7 +7,7 @@ export default defineConfig({
     outDir: "../Nightjar.Server/wwwroot",
     emptyOutDir: true,
     // Nearly all of it is Three.js, and the page can show nothing without it.
-    chunkSizeWarningLimit: 1200,
+    chunkSizeWarningLimit: 1300,
   },
   server: {
     proxy: {

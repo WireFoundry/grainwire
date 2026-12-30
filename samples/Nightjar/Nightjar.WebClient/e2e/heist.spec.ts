@@ -15,6 +15,17 @@ interface Player {
   goOnline: () => void;
 }
 
+/** What the tests see and hold back of a page's calls. */
+interface CallWindow {
+  calls: RTCPeerConnection[];
+  speakers: HTMLAudioElement[];
+  /** The page's next offer or answer waits for this. */
+  untilAnswer?: Promise<void>;
+  isImpatient?: boolean;
+  /** The page may not play a voice before somebody has clicked in it. */
+  needsClick?: boolean;
+}
+
 /** A player in their own browser context, with a switch that cuts their connection like a network failure. */
 async function player(browser: Browser, viewport?: ViewportSize): Promise<Player> {
   const context = await browser.newContext(viewport && { viewport });
@@ -23,6 +34,40 @@ async function player(browser: Browser, viewport?: ViewportSize): Promise<Player
   // nothing of the processor for the heist.
   await context.addInitScript(() => {
     window.requestAnimationFrame = (draw) => window.setTimeout(() => draw(performance.now()), 500);
+    // Keeps the calls the page makes and what it plays them with, to measure what is heard.
+    const seen = window as unknown as CallWindow;
+    const calls: RTCPeerConnection[] = (seen.calls = []);
+    const speakers: HTMLAudioElement[] = (seen.speakers = []);
+    window.RTCPeerConnection = class extends RTCPeerConnection {
+      constructor(options?: RTCConfiguration) {
+        super(options);
+        calls.push(this);
+      }
+
+      // The overloads of the original are of no interest here.
+      override async setLocalDescription(description?: RTCLocalSessionDescriptionInit): Promise<void> {
+        await seen.untilAnswer;
+        return super.setLocalDescription(description);
+      }
+    };
+    window.Audio = class extends Audio {
+      constructor(source?: string) {
+        super(source);
+        speakers.push(this);
+        if (seen.needsClick) Object.defineProperty(this, "autoplay", { value: false, writable: true });
+      }
+
+      // Browsers refuse this in a page nobody has clicked in. Here that has to be acted: for the browser, every look a test
+      // takes into the page is a click.
+      override play(): Promise<void> {
+        return seen.needsClick ? Promise.reject(new DOMException("Click first.", "NotAllowedError")) : super.play();
+      }
+    };
+    addEventListener("pointerdown", () => (seen.needsClick = false), true);
+    // Two browsers look for each other for 15 seconds, three times. Nothing hangs on how long it is where a test lets it pass.
+    const wait = window.setTimeout.bind(window);
+    window.setTimeout = ((run: () => void, time?: number) =>
+      wait(run, seen.isImpatient && time === 15_000 ? 500 : time)) as typeof window.setTimeout;
   });
   const page = await context.newPage();
 
@@ -409,4 +454,199 @@ test("an alarm sends the agent back to the door, and a third browser finds no se
   await expect(inside.locator("#debug")).not.toHaveAttribute("data-heard", /radio/);
   await expect(alarm).toBeHidden();
   await expect(outside.locator("#state")).toHaveText("All quiet");
+});
+
+/** What has arrived of the partner's voice in the page's newest call, and how far the page has played it. */
+const heardOf = (page: Page) =>
+  page.evaluate(async () => {
+    const { calls, speakers } = window as unknown as CallWindow;
+    const call = calls.at(-1);
+    const heard = { calls: calls.length, energy: 0, packets: 0, played: 0 };
+    (await call?.getStats())?.forEach((entry) => {
+      if (entry.type !== "inbound-rtp") return;
+      heard.energy += entry.totalAudioEnergy;
+      heard.packets += entry.packetsReceived;
+    });
+    const track = call?.getReceivers()[0]?.track;
+    const speaker = speakers.find(({ srcObject }) => srcObject instanceof MediaStream && track && srcObject.getTracks().includes(track));
+    if (speaker && !speaker.paused && !speaker.muted) heard.played = speaker.currentTime;
+    return heard;
+  });
+
+/** The partner's voice arrives, and the page plays it. */
+async function hears(page: Page): Promise<void> {
+  await expect(page.locator("#mic")).toHaveAttribute("data-call", "on");
+  // The partner's microphone beeps once a second.
+  const before = await heardOf(page);
+  await expect
+    .poll(async () => {
+      const now = await heardOf(page);
+      return now.energy > before.energy + 1e-5 && now.played > before.played;
+    })
+    .toBe(true);
+}
+
+/** Until two seconds of the call have arrived without a beep. What was on its way may still be heard before that. */
+async function hearsNothing(page: Page): Promise<void> {
+  let from = await heardOf(page);
+  await expect
+    .poll(async () => {
+      const now = await heardOf(page);
+      if (now.calls !== from.calls || now.energy > from.energy + 1e-6) from = now;
+      return now.packets - from.packets;
+    })
+    .toBeGreaterThan(100);
+}
+
+/** A new call, after the first ones, in which no sound has arrived since it began. */
+async function hearsNothingInNewCall(page: Page, calls: number): Promise<void> {
+  await expect
+    .poll(async () => {
+      const now = await heardOf(page);
+      return now.calls > calls && now.packets > 100;
+    })
+    .toBe(true);
+  expect((await heardOf(page)).energy).toBeLessThan(1e-6);
+}
+
+/** Another tab at the page's address that begins with what a tab had kept. */
+async function reopened(page: Page, kept: [string, string][], needsClick = false): Promise<Page> {
+  const tab = await page.context().newPage();
+  await tab.addInitScript(
+    ([kept, needsClick]) => {
+      for (const [name, value] of kept) sessionStorage.setItem(name, value);
+      (window as unknown as CallWindow).needsClick = needsClick;
+    },
+    [kept, needsClick] as const,
+  );
+  await tab.goto(page.url(), { waitUntil: "commit" });
+  return tab;
+}
+
+const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+
+test("the two talk through the page, and only the player opens a microphone that was turned off", async ({ browser }) => {
+  const { agent, hacker } = await heist(browser);
+  const [inside, outside] = [agent.page, hacker.page];
+
+  // Nobody is called without asking: one turns the microphone on, and the other is told.
+  await expect(inside.locator("#mic")).toHaveAttribute("data-call", "off");
+  await button(inside, "Microphone").click();
+  await expect(inside.locator("#mic")).toHaveAttribute("data-call", "waiting");
+  await expect(outside.locator("#toast")).toContainText("Your partner is ready to talk");
+  await button(outside, "Microphone").click();
+  await hears(inside);
+  await hears(outside);
+
+  // The voices do not go through the server, so they are there while it is away, and each can still stop talking.
+  await agent.goOffline();
+  await expect(inside.getByRole("heading", { name: "Your connection is gone" })).toBeVisible();
+  await expect(outside.getByRole("heading", { name: "Your partner's connection is gone" })).toBeVisible();
+  await expect(button(outside, "Mute")).toBeVisible();
+  await expect(button(outside, "Hang up")).toBeVisible();
+  await hears(inside);
+  await hears(outside);
+  await button(inside, "Mute").click();
+  await hearsNothing(outside);
+  await hears(inside);
+
+  // It stays so when the server is back, and the partner can see why it is quiet.
+  agent.goOnline();
+  await expect(outside.locator("#sheet")).toBeHidden();
+  await button(outside, "How to play and settings").click();
+  await expect(outside.locator("#call-status")).toHaveText("You are connected. Your partner's microphone is off.");
+  await expect(inside.locator("#mic")).toHaveAttribute("aria-pressed", "false");
+
+  // A page that is loaded again joins the call by itself, with the microphone off as it was.
+  let { calls } = await heardOf(outside);
+  await inside.reload({ waitUntil: "commit" });
+  await hearsNothingInNewCall(outside, calls);
+  await hears(inside);
+
+  // A tab that was duplicated has the same seat. It takes the call over, and the older one leaves it for good: if both held
+  // on to it, they would take it from each other for ever.
+  ({ calls } = await heardOf(outside));
+  const kept = await inside.evaluate(() => Object.entries(sessionStorage));
+  const copy = await reopened(inside, kept);
+  await expect(inside.locator("#mic")).toHaveAttribute("data-call", "off", { timeout: 60_000 });
+  await hearsNothingInNewCall(outside, calls);
+  await hears(copy);
+  await button(copy, "Microphone").click();
+  await hears(outside);
+  await inside.getByRole("button", { name: "How to play" }).click();
+  await expect(inside.locator("#call-status")).toHaveText("You are in the call in another tab.");
+
+  // Who hangs up is out of it, and the other waits.
+  await button(outside, "Hang up").click();
+  await expect(outside.locator("#mic")).toHaveAttribute("data-call", "off");
+  await expect(copy.locator("#mic")).toHaveAttribute("data-call", "waiting");
+  await button(copy, "Microphone").click();
+  await button(copy, "How to play and settings").click();
+  await expect(copy.locator("#call-status")).toHaveText("Your microphone is off. Your partner has not joined the call yet.");
+});
+
+test("a player without a microphone can listen, hears the partner after a click, and can hang up", async ({ browser }) => {
+  const { agent, hacker } = await heist(browser);
+  const [inside, outside] = [agent.page, hacker.page];
+  await hacker.page.context().addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException("Not here.", "NotAllowedError"));
+  });
+  await outside.reload({ waitUntil: "commit" });
+  await button(inside, "Microphone").click();
+  await button(outside, "Microphone").click();
+  await hears(outside);
+  await button(outside, "How to play and settings").click();
+  await expect(outside.locator("#call-status")).toContainText("your partner cannot hear you");
+  await expect(button(outside, "Try again")).toBeVisible();
+  await expect(button(outside, "Mute")).toBeHidden();
+
+  const kept = await outside.evaluate(() => Object.entries(sessionStorage));
+
+  // Hanging up works without the server too, and the room hears of it later, also from a page that was loaded again.
+  await hacker.goOffline();
+  await button(outside, "Hang up").click();
+  await expect(button(outside, "Hang up")).toBeHidden();
+  await outside.reload({ waitUntil: "commit" });
+  hacker.goOnline();
+  await expect(inside.locator("#mic")).toHaveAttribute("data-call", "waiting", { timeout: 60_000 });
+  await expect(outside.locator("#tip")).toBeVisible();
+  await expect(outside.locator("#mic")).toHaveAttribute("data-call", "off");
+
+  // A tab that comes back in the middle of a call, as after a restart of the browser: nobody has clicked in it yet, so the
+  // browser plays nothing by itself. The page says so, and the first click is enough.
+  const back = await reopened(outside, kept, true);
+  await expect(back.locator("#toast")).toContainText("Click or tap anywhere to hear it.", { timeout: 60_000 });
+  expect((await heardOf(back)).played).toBe(0);
+  await button(back, "How to play and settings").click();
+  await hears(back);
+  await expect(back.locator("#call-status")).toContainText("your partner cannot hear you");
+});
+
+test("an answer that comes after the browsers have given up opens no call", async ({ browser }) => {
+  const { agent, hacker } = await heist(browser);
+  const [inside, outside] = [agent.page, hacker.page];
+  // The hacker's browser holds its answer back until the agent's has tried three times.
+  await outside.evaluate(() => {
+    const page = window as unknown as CallWindow & { answer: () => void };
+    page.untilAnswer = new Promise((resolve) => (page.answer = resolve));
+  });
+  await inside.evaluate(() => void ((window as unknown as CallWindow).isImpatient = true));
+  await button(inside, "Microphone").click();
+  await button(outside, "Microphone").click();
+  await expect(inside.locator("#mic")).toHaveAttribute("data-call", "failed");
+  expect(agent.heard()).not.toContain('"answer"');
+
+  await outside.evaluate(() => (window as unknown as { answer: () => void }).answer());
+  await expect.poll(() => agent.heard()).toContain('"answer"');
+  await button(inside, "How to play and settings").click();
+  await expect(inside.locator("#call-status")).toContainText("Your browsers do not reach each other.");
+  const states = () => inside.evaluate(() => (window as unknown as CallWindow).calls.map((call) => call.connectionState));
+  expect(await states()).toEqual(["closed", "closed", "closed"]);
+  // It can be left as well as tried again.
+  await expect(button(inside, "Hang up")).toBeVisible();
+
+  await inside.evaluate(() => void ((window as unknown as CallWindow).isImpatient = false));
+  await button(inside, "Try again").click();
+  await hears(inside);
+  await hears(outside);
 });

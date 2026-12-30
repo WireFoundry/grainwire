@@ -10,7 +10,7 @@ import { createDesk, secondsLeft } from "./desk";
 import { createHand } from "./hand";
 import { Heist, roomOf, Shutters, Things } from "./heist";
 import type { RoomName, World } from "./heist";
-import { alarms, howItWorks, howToPlay, settings, steps } from "./howto";
+import { alarms, call, callButton, howItWorks, howToPlay, settings, steps } from "./howto";
 import type { Side } from "./howto";
 import { NightjarRoom } from "./nightjar.contract";
 import { createScene } from "./scene";
@@ -20,6 +20,7 @@ import { createStory, onShow } from "./story";
 import type { Story } from "./story";
 import "./style.css";
 import { tipFor } from "./tips";
+import { createVoice } from "./voice";
 
 // The page around the two screens: it makes a heist or joins one, passes what the player does to the room, and shows
 // what the room says. The rules are on the server. The commands, the events and their data are declared once, in
@@ -74,6 +75,7 @@ try {
 }
 
 const sound = createSound();
+const voice = createVoice(() => showCall());
 const desk = createDesk($("#hacker"), museum, {
   flip(name, on) {
     sound.cue("press");
@@ -120,6 +122,7 @@ function simplify(on: boolean): void {
 for (const event of ["pointerup", "click", "keydown"]) {
   addEventListener(event, () => {
     sound.wake();
+    voice.wake();
     $("#story small").hidden = sound.isAwake;
   });
 }
@@ -136,6 +139,71 @@ $("#mute").addEventListener("click", () => {
   sound.toggle();
   showSettings();
 });
+
+let shownCall = voice.state;
+let partnerWasReady = false;
+let wasBlocked = false;
+/** Puts the microphone's button, and the lines about the call where they are on the page, in step with the call. */
+function showCall(): void {
+  const { state, status, offer } = voice;
+  const mic = $("#mic");
+  mic.hidden = !voice.isPossible;
+  mic.dataset.call = state;
+  mic.setAttribute("aria-pressed", String(voice.isOpen));
+  mic.title = state === "off" ? "Talk through the page" : status;
+
+  const button = document.querySelector<HTMLElement>("#call");
+  if (button) {
+    button.hidden = !offer;
+    button.parentElement!.dataset.call = state;
+    if (offer) button.textContent = callButton[offer];
+    const line = $("#call-status");
+    if (line.textContent !== status) line.textContent = status;
+  }
+
+  showCallBar();
+
+  // During the heist nobody reads the lines on the sheet.
+  const news =
+    (state === "on" && shownCall !== "on") ||
+    (voice.isBlocked && !wasBlocked) ||
+    (state === "failed" && shownCall !== "failed") ||
+    (state === "off" && voice.isPossible && voice.partnerIsReady && !partnerWasReady);
+  if (news && heist.hasBegun) toast(state === "off" ? `${status} Press the microphone to join.` : status, 5);
+  shownCall = state;
+  partnerWasReady = voice.partnerIsReady;
+  wasBlocked = voice.isBlocked;
+}
+$("#mic").addEventListener("click", () => voice.press());
+
+/**
+ * Who is in the call can always turn the microphone off and hang up. While the button beside the tip is away, this bar over
+ * everything else is there for it: the voices go on when the server is gone or the heist stands still.
+ */
+function showCallBar(): void {
+  const bar = $("#call-bar");
+  bar.hidden = voice.state === "off" || !$("#coach").hidden;
+  body.classList.toggle("in-call", !bar.hidden);
+  const mute = $("#call-mute");
+  mute.hidden = !voice.canMute;
+  mute.textContent = voice.isOpen ? "Mute" : "Unmute";
+}
+$("#call-mute").addEventListener("click", () => voice.mute());
+$("#hang-up").addEventListener("click", () => voice.turnOff());
+
+let measured = 0;
+/** Shows on both screens who speaks: ten times a second is enough for that. */
+function showVoices(now: number): void {
+  if (voice.state === "off" || now - measured < 100) return;
+  measured = now;
+  const levels = voice.levels();
+  for (const ear of document.querySelectorAll<HTMLElement>(".ear")) {
+    const level = levels[ear.dataset.level as keyof typeof levels].toFixed(1);
+    if (ear.dataset.now === level) continue;
+    ear.dataset.now = level;
+    ear.style.setProperty("--level", level);
+  }
+}
 
 function fit(sharpness?: number): void {
   // The hacker sees the gallery through its cameras only, and the smallest picture is enough for those.
@@ -286,7 +354,7 @@ function words(): string | undefined {
     if (reading) return `${howItWorks()}${settings}<div class="row stay"><button class="main" id="read">Back</button></div>`;
     return `<h1>Nightjar</h1>
       <p>A museum at night and two thieves. The agent is inside and sees what is there. The hacker has the map, the switches and the papers. Neither gets the golden Lark out alone.</p>
-      <p>Call each other: talking is the game.</p>
+      <p>Talking is the game: through this page, or on the phone.</p>
       <div class="row"><button class="main" data-make="agent">Be the agent</button><button class="main" data-make="hacker">Be the hacker</button><button class="plain" id="help-home">How to play</button></div>`;
   }
 
@@ -296,13 +364,13 @@ function words(): string | undefined {
   if (view.stage === "waiting") {
     return `<h2>Send this link to your partner</h2>
       <div class="row"><input id="link" readonly aria-label="Link for your partner" value="${location.origin}${location.pathname}#${location.hash.slice(1)}" /><button class="main" id="copy">Copy link</button></div>
-      <p>Call each other before you start: the game has no voice chat. While you wait, read what you will do.</p>${howToPlay(side!)}`;
+      ${call}<p>While you wait, read what you will do.</p>${howToPlay(side!)}`;
   }
 
   if (story && view.stage === "briefing") return undefined;
   if (view.stage === "briefing") {
     const button = view.ready?.includes(side!) ? "" : `<button class="main" id="ready">I am ready</button>`;
-    return `${howToPlay(side!)}${settings}<div class="row stay">${button}<p id="partner" role="status"></p></div>`;
+    return `${call}${howToPlay(side!)}${settings}<div class="row stay">${button}<p id="partner" role="status"></p></div>`;
   }
 
   if (view.paused) return `<h2>Your partner's connection is gone</h2><p>The heist stands still and waits a minute for them.</p>`;
@@ -326,7 +394,7 @@ function words(): string | undefined {
   }
 
   if (reading) {
-    return `${howToPlay(side!)}${settings}<div class="row stay"><button class="main" id="read">Back to the heist</button><p>It goes on while you read.</p></div>`;
+    return `${howToPlay(side!)}${call}${settings}<div class="row stay"><button class="main" id="read">Back to the heist</button><p>It goes on while you read.</p></div>`;
   }
 
   return undefined;
@@ -355,6 +423,7 @@ function show(event = ""): void {
     sheet.classList.toggle("wide", !!next?.includes("steps"));
     sheet.scrollTop = 0;
     showSettings();
+    showCall();
     // An open sheet covers the screen, so nothing under it takes the keyboard.
     for (const screen of document.querySelectorAll<HTMLElement>("main")) screen.inert = !!next || !!story;
   }
@@ -373,6 +442,7 @@ function show(event = ""): void {
   const status = document.querySelector("#partner");
   if (status && status.textContent !== partner()) status.textContent = partner();
   $("#coach").hidden = (view.stage !== "playing" && view.stage !== "escape") || !!next || !side;
+  showCallBar();
   if (side === "agent") hand.show(view);
   museum.dress(heist.hasBegun ? view.hands : onShow);
   if (side === "hacker") desk.sync(view, clock.time, event);
@@ -386,6 +456,7 @@ sheet.addEventListener("click", (e) => {
   if (target.id === "read") read(false);
   if (target.id === "again") tell((r) => r.request("again"));
   if (target.id === "retry") tell((r) => r.request("retry"));
+  if (target.id === "call") void voice.turnOn();
   if (target.id === "copy") void copyLink(target);
 });
 sheet.addEventListener("input", (e) => {
@@ -458,6 +529,7 @@ function make(role: Side): void {
 async function route(): Promise<void> {
   const id = /^#\/h\/([A-Za-z0-9_-]+)$/.exec(location.hash)?.[1];
   const old = room;
+  voice.leave();
   room = undefined;
   side = undefined;
   ended = undefined;
@@ -493,6 +565,7 @@ async function join(id: string, role: Side | undefined): Promise<void> {
     return;
   }
 
+  voice.follow(room, side);
   body.dataset.screen = side;
   fit();
   $("#countdown").hidden = true;
@@ -529,6 +602,7 @@ async function join(id: string, role: Side | undefined): Promise<void> {
 }
 
 function end(title: string, why: string): void {
+  voice.leave();
   ended = [title, why];
   room = undefined;
   story?.end();
@@ -591,6 +665,7 @@ function draw(now: number): void {
   const world = story?.world(calm) ?? calm;
   museum.update(dt, world);
   sound.frame(side, world, heist.view);
+  showVoices(now);
   if (body.dataset.screen === "hacker") desk.draw(dt, world, heist.view);
   else museum.render();
   if (side && heist.hasBegun) {

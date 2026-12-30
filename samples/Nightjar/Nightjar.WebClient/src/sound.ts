@@ -439,6 +439,22 @@ const VOLUME = "nightjar.volume";
 
 export type Sound = ReturnType<typeof createSound>;
 
+let calling = false;
+/**
+ * Tells the browser what the sound is for, where it wants to know (Safari): beside music and other calls, and not instead of
+ * them. While the two talk through the page it is a call itself, or there would be no microphone.
+ */
+function setSession(): void {
+  if ("audioSession" in navigator) (navigator.audioSession as { type: string }).type = calling ? "play-and-record" : "ambient";
+}
+
+/** Says that the two talk through the page, or no longer. Call it before the microphone is asked for. */
+export function inCall(on: boolean): void {
+  if (calling === on) return;
+  calling = on;
+  setSession();
+}
+
 /** The sound of the page. Nothing is heard, and nothing is made, before the player has clicked something. */
 export function createSound() {
   const kept = Number(localStorage.getItem(VOLUME) ?? 0.6);
@@ -470,8 +486,7 @@ export function createSound() {
   function wake(): void {
     if (volume === 0 && !ctx) return;
     if (!ctx) {
-      // Beside a call, and not instead of it, where the browser knows the difference (Safari).
-      if ("audioSession" in navigator) (navigator.audioSession as { type: string }).type = "ambient";
+      setSession();
       ctx = new AudioContext({ latencyHint: "interactive" });
       master = new GainNode(ctx, { gain: volume ** 2 });
       veil = new BiquadFilterNode(ctx, { type: "lowpass", frequency: 20_000 });

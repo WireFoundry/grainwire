@@ -11,7 +11,13 @@ export default defineConfig({
   workers: 1,
   timeout: 180_000,
   expect: { timeout: 30_000 },
-  use: { baseURL: `http://127.0.0.1:${port}`, viewport: { width: 640, height: 480 }, actionTimeout: 30_000 },
+  use: {
+    baseURL: `http://127.0.0.1:${port}`,
+    viewport: { width: 640, height: 480 },
+    actionTimeout: 30_000,
+    // A microphone that beeps once a second, for the voice call. The browser gives it without a question.
+    launchOptions: { args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] },
+  },
   webServer: {
     command: `dotnet run -f ${framework} --project ../Nightjar.Server --no-launch-profile -- --urls http://127.0.0.1:${port} --Orleans:SiloPort=11711 --Orleans:GatewayPort=30711`,
     url: `http://127.0.0.1:${port}/`,

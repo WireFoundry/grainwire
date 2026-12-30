@@ -13,6 +13,9 @@ namespace GrainWire.Tests;
 /// </summary>
 public sealed class NightjarServerFixture : IAsyncLifetime
 {
+    /// <summary>What the server shares with the TURN server, which does not exist here.</summary>
+    public const string TurnSecret = "a secret of the two servers";
+
     private readonly int _httpPort = Ports.Next();
     private WebApplication? _app;
 
@@ -32,6 +35,9 @@ public sealed class NightjarServerFixture : IAsyncLifetime
                 ["Orleans:SiloPort"] = Ports.Next().ToString(),
                 ["Orleans:GatewayPort"] = Ports.Next().ToString(),
                 ["Nightjar:GraceSeconds"] = "3",
+                ["Nightjar:Stun"] = "stun:voice.example.com",
+                ["Nightjar:Turn"] = "turn:voice.example.com",
+                ["Nightjar:TurnSecret"] = TurnSecret,
             });
             builder.Logging.ClearProviders();
             builder.Logging.SetMinimumLevel(LogLevel.Error);

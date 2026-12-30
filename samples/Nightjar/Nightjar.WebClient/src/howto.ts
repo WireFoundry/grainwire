@@ -106,6 +106,12 @@ export const howToPlay = (side: Side) => `<h2>You are the ${side}</h2><p>${goal}
 export const howItWorks = () =>
   `<h2>How to play</h2><p>${goal} ${alarm}</p><h3>The agent, in the museum</h3>${list("agent")}<h3>The hacker, at the desk</h3>${list("hacker")}`;
 
+/** The call with the partner through the page: a button for what can be done, and how it is. */
+export const call = `<div class="call"><button class="plain" id="call" hidden></button><i class="ear" data-level="mine" aria-hidden="true"></i><p id="call-status" role="status"></p></div>`;
+
+/** What the button for the call says. */
+export const callButton = { join: "Talk through the page", retry: "Try again" };
+
 /** What a player can set: how loud it is, and how much the graphics card has to do. */
 export const settings = `<div class="settings">
   <label>Sound <input type="range" id="volume" min="0" max="1" step="0.05" /></label>
