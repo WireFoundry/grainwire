@@ -5,6 +5,9 @@
 - The heist sample can be put online: a `Dockerfile` for the page and the server, limits for all players together, for
   each address and for the heists at once (`Nightjar:MaxConnections`, `Nightjar:MaxConnectionsPerAddress`,
   `Nightjar:MaxHeists`), and a Compose file for a server of your own (`samples/Nightjar/README.md`).
+- The heist sample, `samples/Nightjar`: the two can talk through the page. The room introduces the browsers to each other,
+  and the voices go from one to the other without the server. It needs an `https` address, or `localhost`. For players in
+  different networks, `Nightjar:Stun`, `Nightjar:Turn` and `Nightjar:TurnSecret` name a server that helps them.
 
 ## 0.1.0-preview.3
 

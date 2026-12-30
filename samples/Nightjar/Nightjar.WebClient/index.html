@@ -13,6 +13,14 @@
         <nav id="places" aria-label="Walk to"></nav>
         <div id="coach" hidden>
           <p id="tip" role="status"></p>
+          <button id="mic" aria-pressed="false" aria-label="Microphone">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z" />
+              <path d="M6 11a6 6 0 0 0 12 0m-6 6v4m-3 0h6" />
+              <path class="off" d="M4 3l16 18" />
+            </svg>
+            <i class="ear" data-level="mine" aria-hidden="true"></i><i class="ear" data-level="theirs" aria-hidden="true"></i>
+          </button>
           <button id="mute" aria-pressed="false" aria-label="Sound">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M4 9v6h4l5 4V5L8 9Z" />
@@ -96,6 +104,9 @@
     </section>
     <div id="sheet">
       <div class="card"><h2>Lighting the museum…</h2></div>
+    </div>
+    <div id="call-bar" role="group" aria-label="Call with your partner" hidden>
+      <button class="plain" id="call-mute"></button><button class="plain" id="hang-up">Hang up</button>
     </div>
     <pre id="debug" hidden></pre>
     <script type="module" src="/src/main.ts"></script>

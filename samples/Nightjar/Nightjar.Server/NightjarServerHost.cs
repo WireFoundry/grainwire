@@ -37,6 +37,8 @@ public static class NightjarServerHost
 
         int maxConnections = config.GetValue("Nightjar:MaxConnections", 1000);
         builder.Services.AddSingleton(new HeistPlaces(config.GetValue("Nightjar:MaxHeists", 500)));
+        builder.Services.AddSingleton(new CallServers(
+            config["Nightjar:Stun"], config["Nightjar:Turn"], config["Nightjar:TurnSecret"]));
 
         // Before the gateway, which otherwise brings its own for development, where a player is who they say they are.
         builder.Services.AddSingleton<IConnectionAuthenticator, SeatAuthenticator>();

@@ -15,9 +15,13 @@ namespace NightjarSample.Server.Heist;
 /// </remarks>
 [RoomType("nightjar")]
 [ImplementsContract(typeof(INightjarRoom))]
-public sealed partial class NightjarRoom(HeistPlaces places) : RoomGrain<NightjarState>
+public sealed partial class NightjarRoom(HeistPlaces places, CallServers servers) : RoomGrain<NightjarState>
 {
     private const string Next = "next";
+    private const int LongestCallId = 64;
+
+    // A browser's description of a call with nothing but one voice has 1,000 to 3,000 characters.
+    private const int LongestSignal = 16_000;
 
     // Not in the state: the place belongs to this grain in memory, and is given back when the grain goes.
     private bool _hasPlace;
@@ -129,6 +133,56 @@ public sealed partial class NightjarRoom(HeistPlaces places) : RoomGrain<Nightja
     /// <summary>Reads the clock, also while it stands still.</summary>
     [OnMessage("time")]
     public TimeResult Time() => new(HasBegun ? Clock : 0);
+
+    /// <summary>
+    /// A player is ready for a voice call, leaves it, or turns the microphone on or off. The room only introduces the two
+    /// browsers to each other. The voices never come here, and a heist that stands still does not end the call.
+    /// </summary>
+    [OnMessage("talk")]
+    public TalkResult Talk(PlayerId player, TalkRequest request)
+    {
+        if (request.Id is { Length: 0 or > LongestCallId })
+        {
+            Reject($"The id of a call has 1 to {LongestCallId} characters.", "bad-call");
+        }
+
+        string side = FindMember(player)!.Role!;
+        CallEnd? end = request.Id is null ? null : new CallEnd(request.Id, request.Muted);
+        if (State.Calls.GetValueOrDefault(side) != end)
+        {
+            if (end is null)
+            {
+                State.Calls.Remove(side);
+            }
+            else
+            {
+                State.Calls[side] = end;
+            }
+
+            BroadcastCalls(Calls);
+        }
+
+        return new TalkResult(end is null ? [] : servers.For(player, Now));
+    }
+
+    /// <summary>Passes a player's part of the call's setup to the partner, if both are still in that call.</summary>
+    [OnMessage("signal")]
+    public void PassSignal(PlayerId player, CallSignal signal)
+    {
+        if ((signal.Offer ?? signal.Answer ?? signal.Candidate) is not { Length: <= LongestSignal } ||
+            new[] { signal.Offer, signal.Answer, signal.Candidate }.Count(part => part is not null) != 1)
+        {
+            Reject($"A signal has one offer, answer or candidate of up to {LongestSignal} characters.", "bad-signal");
+        }
+
+        string side = FindMember(player)!.Role!;
+        if (State.Calls.GetValueOrDefault(side)?.Id == signal.From &&
+            State.Calls.GetValueOrDefault(Sides.Other(side))?.Id == signal.To &&
+            Members.FirstOrDefault(member => member.Role == Sides.Other(side)) is { } partner)
+        {
+            SendSignalledTo(partner.Player, signal);
+        }
+    }
 
     /// <summary>Seats the creator on the side they chose. The other seat is for who opens the link.</summary>
     protected override Task<CreateResult> OnCreate(CreateContext context)
@@ -258,8 +312,13 @@ public sealed partial class NightjarRoom(HeistPlaces places) : RoomGrain<Nightja
     private HeistView ViewFor(string? side)
     {
         HeistView view = new HeistGame(State.Heist).View(side, HasBegun ? Clock : 0, State.PausedAt is not null);
-        return view.Stage == Stages.Briefing ? view with { Ready = [.. State.Ready] } : view;
+        return view with { Ready = view.Stage == Stages.Briefing ? [.. State.Ready] : null, Calls = Calls };
     }
+
+    private CallsView Calls => new(ViewOf(Sides.Agent), ViewOf(Sides.Hacker));
+
+    private CallView? ViewOf(string side) =>
+        State.Calls.GetValueOrDefault(side) is { } end ? new CallView(end.Id, end.Muted) : null;
 
     /// <summary>
     /// Brings the heist up to now, does something in it, tells the players what came of it, and sets the deadline for
@@ -321,7 +380,7 @@ public sealed partial class NightjarRoom(HeistPlaces places) : RoomGrain<Nightja
 
         switch (notice.Data)
         {
-            case HeistView scene: SendSceneTo(player, scene); break;
+            case HeistView scene: SendSceneTo(player, scene with { Calls = Calls }); break;
             case GuardEvent guard: SendGuardTo(player, guard); break;
             case Suspicion suspicion: SendSuspicionTo(player, suspicion); break;
             case RadioEvent radio: SendRadioTo(player, radio); break;
@@ -360,4 +419,11 @@ public sealed class NightjarState
 
     /// <summary>The sides that have read how to play.</summary>
     [Id(4)] public List<string> Ready { get; set; } = [];
+
+    /// <summary>The side of each player who is ready for a voice call, with their end of it.</summary>
+    [Id(5)] public Dictionary<string, CallEnd> Calls { get; set; } = [];
 }
+
+/// <summary>One end of a voice call: what the browser calls it, and whether its microphone is off.</summary>
+[GenerateSerializer, Immutable]
+public sealed record CallEnd([property: Id(0)] string Id, [property: Id(1)] bool Muted);

@@ -74,6 +74,21 @@ public interface INightjarRoom
     Task<TimeResult> Time();
 
     /// <summary>
+    /// Says that the player's browser is ready for a voice call, that its microphone is on or off, or that it has left the
+    /// call. The voices do not come this way: they go from browser to browser. The answer has the servers that help the two
+    /// find each other.
+    /// </summary>
+    [RoomCommand("talk")]
+    Task<TalkResult> Talk(TalkRequest request);
+
+    /// <summary>
+    /// Passes something to the partner's browser that the two need for their call. It is lost without an error when one of
+    /// them has started another call meanwhile.
+    /// </summary>
+    [RoomCommand("signal")]
+    Task PassSignal(CallSignal request);
+
+    /// <summary>
     /// Everything the player can know, from the start: sent when the heist begins, begins again, or goes on after a
     /// pause. Each player gets their own.
     /// </summary>
@@ -152,6 +167,18 @@ public interface INightjarRoom
     /// </summary>
     [RoomEvent("paused")]
     void Paused(PausedEvent data);
+
+    /// <summary>
+    /// A player is ready for a voice call, left it, or turned the microphone on or off.
+    /// </summary>
+    [RoomEvent("calls")]
+    void Calls(CallsView data);
+
+    /// <summary>
+    /// The partner's browser sent this for the voice call. For that one player.
+    /// </summary>
+    [RoomEvent("signalled")]
+    void Signalled(CallSignal data);
 }
 
 /// <summary>
@@ -176,6 +203,7 @@ public interface INightjarRoom
 /// <param name="Hands">What only the agent sees and knows. For the agent only.</param>
 /// <param name="Desk">What is on the hacker's desk. For the hacker only.</param>
 /// <param name="Ready">The sides that are ready to begin, while the two read how to play. Else null.</param>
+/// <param name="Calls">Who is ready for a voice call.</param>
 public sealed record HeistView(
     string Stage,
     long Clock,
@@ -195,7 +223,53 @@ public sealed record HeistView(
     long? OverAt,
     HandsView? Hands,
     DeskView? Desk,
-    IReadOnlyList<string>? Ready = null);
+    IReadOnlyList<string>? Ready = null,
+    CallsView? Calls = null);
+
+/// <summary>
+/// Who is ready for a voice call. When both are, their browsers call each other.
+/// </summary>
+/// <param name="Agent">The agent's end of the call, or null.</param>
+/// <param name="Hacker">The hacker's end of the call, or null.</param>
+public sealed record CallsView(CallView? Agent, CallView? Hacker);
+
+/// <summary>
+/// One end of a voice call.
+/// </summary>
+/// <param name="Id">Made up by the browser, and another one each time it starts again. A call is between two of these.</param>
+/// <param name="Muted">Whether the partner hears nothing because the microphone is off, or there is none.</param>
+public sealed record CallView(string Id, bool Muted);
+
+/// <summary>
+/// The payload of <c>talk</c>.
+/// </summary>
+/// <param name="Id">The browser's end of the call, up to 64 characters, or null to leave the call.</param>
+/// <param name="Muted">Whether the microphone is off, or there is none.</param>
+public sealed record TalkRequest(string? Id, bool Muted);
+
+/// <summary>
+/// The answer to <c>talk</c>.
+/// </summary>
+/// <param name="Servers">Servers that help two browsers in different networks find each other. Often none.</param>
+public sealed record TalkResult(IReadOnlyList<CallServer> Servers);
+
+/// <summary>
+/// A STUN or TURN server, in the shape a browser's <c>RTCPeerConnection</c> takes.
+/// </summary>
+/// <param name="Urls">Its address, such as <c>stun:play.example.com</c>.</param>
+/// <param name="Username">Who asks, for a TURN server.</param>
+/// <param name="Credential">The password for that, which holds for some hours.</param>
+public sealed record CallServer(string Urls, string? Username = null, string? Credential = null);
+
+/// <summary>
+/// What one browser tells the other to set up their call. It has one of the last three.
+/// </summary>
+/// <param name="From">The end of the call it comes from.</param>
+/// <param name="To">The end of the call it is for.</param>
+/// <param name="Offer">How the agent's browser would like to talk, as SDP.</param>
+/// <param name="Answer">What the hacker's browser says to that, as SDP.</param>
+/// <param name="Candidate">An address at which the sender may be reached.</param>
+public sealed record CallSignal(string From, string To, string? Offer = null, string? Answer = null, string? Candidate = null);
 
 /// <summary>
 /// What only the agent sees and knows.
