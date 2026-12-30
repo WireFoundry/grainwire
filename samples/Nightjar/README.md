@@ -3,8 +3,8 @@
 A heist for two. The **agent** is in a museum at night and sees what a person there would see: one room at a time, from
 the cloakroom through the main hall and the gallery to the vault. The **hacker** sits at a desk with a map of the whole
 floor, three cameras, the switches and the papers. The agent finds the questions and the hacker has the answers, so
-they talk: on the phone, or across the table. The page has no voice chat. A heist takes about five minutes, and who
-wears which coat, which painting is the fake, the code, the shutters and the guards' round differ each time.
+they talk: through the page, on the phone, or across the table. A heist takes about five minutes, and who wears which
+coat, which painting is the fake, the code, the shutters and the guards' round differ each time.
 
 It shows what a room does for a game that moves: two players who are told different things, a clock they share, and
 nothing sent while nothing changes.
@@ -21,8 +21,9 @@ nothing sent while nothing changes.
   draws the rooms ([`gallery.ts`](Nightjar.WebClient/src/gallery.ts), [`rooms.ts`](Nightjar.WebClient/src/rooms.ts)),
   [`hand.ts`](Nightjar.WebClient/src/hand.ts) what the agent has before them, and
   [`desk.ts`](Nightjar.WebClient/src/desk.ts) the hacker's desk. [`story.ts`](Nightjar.WebClient/src/story.ts) tells the
-  introduction, and [`sound.ts`](Nightjar.WebClient/src/sound.ts) makes everything that is heard. Pictures and sounds are
-  made in code: there are no model, picture or sound files.
+  introduction, [`sound.ts`](Nightjar.WebClient/src/sound.ts) makes everything that is heard, and
+  [`voice.ts`](Nightjar.WebClient/src/voice.ts) is the call between the two. Pictures and sounds are made in code: there
+  are no model, picture or sound files.
 
 What it shows:
 
@@ -33,6 +34,7 @@ What it shows:
 | A game that runs without a loop | The rules say when the next thing happens: a guard turns, a loop ends, the camera's beam reaches the agent, the police arrive. The room sets one deadline for that moment and sleeps until then. |
 | A shared clock | Every event says what the heist's clock read, and a browser asks for the time now and then. It sets its own clock by the quickest of all these messages ([`clock.ts`](Nightjar.WebClient/src/clock.ts)), so two browsers are apart by no more than the difference between their connections. |
 | A player who drops | The clock stops, and both are told. When the player is back, each gets the whole scene and it goes on from the same moment. After 60 seconds, the grace period, the heist is over. |
+| Two browsers that find each other | The room says who is ready to talk and passes on what the two browsers need to connect, to the partner alone. The voices then go from browser to browser and never to the server. |
 | A seat nobody can take | There are no accounts. The page makes up a secret and sends it as the token, and the player id is a hash of it ([`SeatAuthenticator.cs`](Nightjar.Server/SeatAuthenticator.cs)), so whoever reads an id in the list of members cannot sit down as that player. |
 
 ## Run it
@@ -108,6 +110,52 @@ dark and do not take it out of the scene.
 On a phone held upright the hacker's desk fits on the screen: the needle becomes a bar over the map, and the cameras are
 behind a tab.
 
+## Voice
+
+"Talk through the page", or the button with the microphone during the heist, asks for the microphone and joins the call.
+Nobody is in it without having pressed it. The same button then turns the microphone off and on, "Hang up" under How to
+play leaves the call, and leaving the heist does too. Who has no microphone can still listen. A light under the
+microphone shows how loud each of the two is.
+
+The call is WebRTC, encrypted from browser to browser. The room only introduces them
+([`voice.ts`](Nightjar.WebClient/src/voice.ts), `talk` and `signal` in the contract), so the call goes on while one of
+the two has lost the server. Two things about it:
+
+- **Each browser learns the other's IP address.** That is how they reach each other. Send the link to people you know.
+- **On an iPhone the game's own sounds get quieter during the call**, a
+  [fault in Safari](https://bugs.webkit.org/show_bug.cgi?id=236219).
+
+### It needs https
+
+A browser gives a page the microphone only at an `https` address or at `localhost`. At `http://192.168.…` the game runs,
+and says that there is no voice. For two devices at home, the shortest way is a tunnel, which gives the server on your
+computer an `https` address for as long as it runs. With Cloudflare's, which needs no account:
+
+```bash
+brew install cloudflared                          # on a Mac; elsewhere from Cloudflare's downloads
+cloudflared tunnel --url http://localhost:5500    # beside the running server
+```
+
+It prints an address that ends in `trycloudflare.com`. Open the game there, on both devices, and make the heist there, so
+that the link has that address. Whoever knows the address can reach your server, and what the page and the server tell
+each other passes through Cloudflare. The voices do not. It is meant for trying things out:
+[Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/).
+
+### Between two networks
+
+In one network the browsers find each other without help. In two, each has to learn its public address from a STUN
+server, and where a network lets nothing in, a TURN server has to pass the voices on. The sample asks no server of anybody
+else, so for that you name your own. [coturn](https://github.com/coturn/coturn) is both:
+
+| Setting | What it is |
+|---|---|
+| `Nightjar:Stun` | `stun:play.example.com` |
+| `Nightjar:Turn` | `turn:play.example.com` |
+| `Nightjar:TurnSecret` | The secret both servers know: `static-auth-secret` in coturn, with `use-auth-secret`. A player gets a password made from it, which holds for six hours. |
+
+Without them, and when nothing helps, the page says after a while that the two do not reach each other, and they can use the
+phone.
+
 ## Things to try
 
 - **Read the wire.** Open the DevTools of the agent's tab and look at the frames of the WebSocket. Neither
@@ -119,7 +167,6 @@ behind a tab.
 
 ## What the sample leaves out
 
-- **Voice.** The two call each other.
 - **Heists that outlive the server.** The room has no storage provider: a heist lasts minutes.
 - **A seat for whoever closes the tab.** The secret is kept for the tab: a reload finds the seat again, a closed tab
   does not.
@@ -134,8 +181,9 @@ script and 300 random heists that check what each side is told, and
 
 The page has browser tests, [`heist.spec.ts`](Nightjar.WebClient/e2e/heist.spec.ts): two browsers play a whole heist
 although one drops out on the way, neither is ever sent the other's secrets, both show the agent at the same place,
-the hacker's desk fits on a phone, and an alarm is heard by both and sends the agent back to the door. `npm run e2e` in `Nightjar.WebClient` builds the page and starts the
-server on ports of its own (run `npm ci` and `npx playwright install chromium` once first). They take about eight
-minutes on a machine without a graphics card.
+the hacker's desk fits on a phone, an alarm is heard by both and sends the agent back to the door, and the two hear each
+other through the page, with a microphone the browser makes up. `npm run e2e` in `Nightjar.WebClient` builds the page and
+starts the server on ports of its own (run `npm ci` and `npx playwright install chromium` once first). They take about
+eight minutes on a machine without a graphics card.
 
 `dotnet build -p:SkipPage=true` leaves the page as it is, for work on the rules alone.

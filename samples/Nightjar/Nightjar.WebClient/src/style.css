@@ -838,6 +838,7 @@ body:not([data-screen="hacker"]) #hacker {
 }
 
 #help,
+#mic,
 #mute {
   flex: none;
   height: 44px;
@@ -847,6 +848,7 @@ body:not([data-screen="hacker"]) #hacker {
   font-weight: 600;
 }
 
+#mic,
 #mute {
   width: 44px;
   margin-right: -8px;
@@ -855,6 +857,7 @@ body:not([data-screen="hacker"]) #hacker {
   place-items: center;
 }
 
+#mic svg,
 #mute svg {
   width: 26px;
   height: 26px;
@@ -865,8 +868,72 @@ body:not([data-screen="hacker"]) #hacker {
   stroke-linejoin: round;
 }
 
+#mic path:first-child,
 #mute path:first-child {
   fill: currentColor;
+}
+
+/* The microphone: green while the partner can hear, and a light for each of the two that swells as they speak. */
+#mic[hidden],
+#mic[aria-pressed="true"] .off,
+#mic[data-call="off"] .ear,
+#mic[data-call="waiting"] [data-level="theirs"],
+#mic[data-call="connecting"] [data-level="theirs"] {
+  display: none;
+}
+
+#mic {
+  position: relative;
+}
+
+#mic[data-call="on"][aria-pressed="true"] {
+  color: #8fe3a5;
+}
+
+#mic[data-call="failed"] {
+  color: #ff8a6b;
+}
+
+.ear {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #8fe3a5;
+  opacity: calc(0.3 + 0.7 * var(--level, 0));
+  scale: calc(0.7 + 0.8 * var(--level, 0));
+}
+
+#mic .ear {
+  position: absolute;
+  bottom: 4px;
+  left: 4px;
+}
+
+#mic [data-level="theirs"] {
+  right: 4px;
+  left: auto;
+  background: #ffc86b;
+}
+
+/* The same call on the sheets, with words. */
+.call {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin: 18px 0;
+}
+
+.card .call p {
+  flex: 1 1 260px;
+  margin: 0;
+}
+
+.call [hidden],
+.call[data-call="off"] .ear,
+.call[data-call="asking"] .ear {
+  display: none;
 }
 
 #mute[aria-pressed="false"] .on,
@@ -893,6 +960,7 @@ body:not([data-screen="hacker"]) #hacker {
 }
 
 .big #help,
+.big #mic,
 .big #mute {
   height: 40px;
   background: #1f4a30;
@@ -1402,8 +1470,12 @@ body:not([data-screen="hacker"]) #hacker {
 
   .big #coach {
     height: 62px;
-    padding: 2px 6px 2px 11px;
-    gap: 6px;
+    padding: 2px 5px 2px 10px;
+    gap: 4px;
+  }
+
+  .big #coach button {
+    width: 37px;
   }
 
   .big #tip {
@@ -1412,6 +1484,7 @@ body:not([data-screen="hacker"]) #hacker {
     text-wrap: wrap;
   }
 
+  .big #mic,
   .big #mute {
     margin: 0;
   }
@@ -1570,6 +1643,14 @@ body:not([data-screen="hacker"]) #hacker {
 
   .mon:not(:first-child) time {
     display: none;
+  }
+}
+
+/* On a narrow phone the longest tips take four lines. */
+@container (max-width: 365px) {
+  .big #tip {
+    font-size: 13.5px;
+    line-height: 1.1;
   }
 }
 

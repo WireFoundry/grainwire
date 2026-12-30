@@ -1,8 +1,12 @@
-﻿using System.Net;
+﻿using System.Globalization;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using GrainWire.Tests.Support;
 using NightjarSample.Contracts;
 using NightjarSample.Server;
+using NightjarSample.Server.Heist;
 
 namespace GrainWire.Tests;
 
@@ -222,6 +226,87 @@ public sealed class NightjarServerTests(NightjarServerFixture server) : IAsyncLi
         Assert.Equal(pausedAt, DataOf<HeistView>((await back.WaitForType(room, "scene"))[0]).Clock, 50d);
         Assert.Equal("ok", (await hacker.Command(room, "flip", new FlipRequest(Switches.Lights, false))).Status());
         Assert.Equal("ok", (await back.Command(room, "go", new GoRequest(0, 3))).Status());
+    }
+
+    [Fact]
+    public async Task The_room_introduces_two_browsers_for_a_voice_call_and_passes_nothing_of_an_older_one()
+    {
+        (TestClient agent, TestClient hacker, string room, string agentSecret, _) = await SitDownAsync();
+        Assert.Null((await ViewAsync(hacker, room)).Calls!.Agent);
+
+        // One is ready, and the other is told. Until both are, there is nobody to send anything to.
+        Assert.Equal("ok", (await agent.Command(room, "talk", new TalkRequest("a1", Muted: false))).Status());
+        Assert.Equal(new CallsView(new CallView("a1", false), null), DataOf<CallsView>((await hacker.WaitForType(room, "calls"))[0]));
+        Assert.Equal("ok", (await agent.Command(room, "signal", new CallSignal("a1", "h1", Offer: "too early"))).Status());
+        Assert.Equal("ok", (await hacker.Command(room, "talk", new TalkRequest("h1", Muted: true))).Status());
+        CallsView both = new(new CallView("a1", false), new CallView("h1", true));
+        Assert.Equal(both, DataOf<CallsView>((await agent.WaitForType(room, "calls", 2))[1]));
+        Assert.Equal(both, (await ViewAsync(agent, room)).Calls);
+
+        // To say the same again tells nobody anything.
+        Assert.Equal("ok", (await hacker.Command(room, "talk", new TalkRequest("h1", Muted: true))).Status());
+
+        // What the browsers tell each other gets to the other one only, as long as both are in that call.
+        CallSignal offer = new("a1", "h1", Offer: "v=0");
+        CallSignal address = new("h1", "a1", Candidate: "candidate:1");
+        Assert.Equal("ok", (await agent.Command(room, "signal", offer)).Status());
+        Assert.Equal("ok", (await hacker.Command(room, "talk", new TalkRequest("h2", Muted: false))).Status());
+        Assert.Equal("ok", (await hacker.Command(room, "signal", address)).Status());
+        Assert.Equal("ok", (await agent.Command(room, "signal", offer)).Status());
+        Assert.Equal("ok", (await hacker.Command(room, "signal", address with { From = "h2" })).Status());
+        Assert.Equal(address with { From = "h2" }, DataOf<CallSignal>((await agent.WaitForType(room, "signalled"))[0]));
+        Assert.Equal(3, (await agent.WaitForType(room, "calls", 3)).Count);
+        Assert.Equal([offer], hacker.Of(room, "signalled").Select(DataOf<CallSignal>));
+
+        // The voices do not need the server, so a player who is away from it stays in the call. The scene that the heist
+        // goes on with still has it.
+        agent.Abort();
+        await hacker.WaitForType(room, "paused");
+        Assert.Equal("ok", (await hacker.Command(room, "talk", new TalkRequest("h2", Muted: true))).Status());
+        TestClient back = await ConnectAsync(agentSecret);
+        await ViewAsync(back, room);
+        both = new(new CallView("a1", false), new CallView("h2", true));
+        Assert.Equal(both, DataOf<HeistView>((await back.WaitForType(room, "scene"))[0]).Calls);
+
+        Assert.Empty(DataOf<TalkResult>(await hacker.Command(room, "talk", new TalkRequest(null, Muted: true))).Servers);
+        Assert.Null((await ViewAsync(back, room)).Calls!.Hacker);
+    }
+
+    [Fact]
+    public async Task The_room_refuses_a_call_or_a_signal_that_no_browser_makes()
+    {
+        (TestClient agent, _, string room, _, _) = await SitDownAsync();
+        Assert.Equal("bad-call", (await agent.Command(room, "talk", new TalkRequest("", false))).Code());
+        Assert.Equal("bad-call", (await agent.Command(room, "talk", new TalkRequest(new string('a', 65), false))).Code());
+        Assert.Equal("bad-signal", (await agent.Command(room, "signal", new CallSignal("a", "h"))).Code());
+        Assert.Equal("bad-signal", (await agent.Command(room, "signal", new CallSignal("a", "h", Offer: "x", Answer: "x"))).Code());
+        Assert.Equal("bad-signal", (await agent.Command(room, "signal", new CallSignal("a", "h", Offer: new string('x', 16_001)))).Code());
+    }
+
+    [Fact]
+    public async Task Who_joins_the_call_gets_a_password_for_the_turn_server_that_holds_for_some_hours()
+    {
+        (TestClient agent, _, string room, string agentSecret, _) = await SitDownAsync();
+        IReadOnlyList<CallServer> servers = DataOf<TalkResult>(await agent.Command(room, "talk", new TalkRequest("a1", false))).Servers;
+
+        Assert.Equal(new CallServer("stun:voice.example.com"), servers[0]);
+        CallServer turn = servers[1];
+        Assert.Equal("turn:voice.example.com", turn.Urls);
+
+        // The rule of coturn's "use-auth-secret": the time it ends and a name, and a hash of that with the shared secret.
+        string[] name = turn.Username!.Split(':');
+        Assert.Equal(SeatAuthenticator.PlayerOf(agentSecret).Value, name[1]);
+        TimeSpan left = DateTimeOffset.FromUnixTimeSeconds(long.Parse(name[0], CultureInfo.InvariantCulture)) - DateTimeOffset.UtcNow;
+        Assert.InRange(left, TimeSpan.FromHours(5), TimeSpan.FromHours(7));
+        byte[] hash = HMACSHA1.HashData(Encoding.UTF8.GetBytes(NightjarServerFixture.TurnSecret), Encoding.UTF8.GetBytes(turn.Username));
+        Assert.Equal(Convert.ToBase64String(hash), turn.Credential);
+    }
+
+    [Fact]
+    public void The_servers_for_a_call_are_those_that_are_set_and_a_turn_server_needs_its_secret()
+    {
+        Assert.Empty(new CallServers(null, "", null).For(new PlayerId("p-1"), DateTimeOffset.UtcNow));
+        Assert.Throws<ArgumentException>(() => new CallServers(null, "turn:voice.example.com", " "));
     }
 
     [Fact]

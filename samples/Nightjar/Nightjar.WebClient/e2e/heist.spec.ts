@@ -23,6 +23,14 @@ async function player(browser: Browser, viewport?: ViewportSize): Promise<Player
   // nothing of the processor for the heist.
   await context.addInitScript(() => {
     window.requestAnimationFrame = (draw) => window.setTimeout(() => draw(performance.now()), 500);
+    // Keeps the calls the page makes, to measure what is heard in them.
+    const calls: RTCPeerConnection[] = ((window as unknown as { calls: RTCPeerConnection[] }).calls = []);
+    window.RTCPeerConnection = class extends RTCPeerConnection {
+      constructor(options?: RTCConfiguration) {
+        super(options);
+        calls.push(this);
+      }
+    };
   });
   const page = await context.newPage();
 
@@ -409,4 +417,63 @@ test("an alarm sends the agent back to the door, and a third browser finds no se
   await expect(inside.locator("#debug")).not.toHaveAttribute("data-heard", /radio/);
   await expect(alarm).toBeHidden();
   await expect(outside.locator("#state")).toHaveText("All quiet");
+});
+
+test("the two talk through the page, also when the server is away for one of them and after a reload", async ({ browser }) => {
+  const { agent, hacker } = await heist(browser);
+  const [inside, outside] = [agent.page, hacker.page];
+  // How much sound of the partner this browser has played in its present call.
+  const played = (page: Page) =>
+    page.evaluate(async () => {
+      let energy = 0;
+      const call = (window as unknown as { calls: RTCPeerConnection[] }).calls.at(-1);
+      (await call?.getStats())?.forEach((entry) => (energy += entry.type === "inbound-rtp" ? entry.totalAudioEnergy : 0));
+      return energy;
+    });
+  const isInCall = async (page: Page) => {
+    await expect(page.locator("#mic")).toHaveAttribute("data-call", "on");
+    // The partner's microphone beeps once a second.
+    const before = await played(page);
+    await expect.poll(() => played(page)).toBeGreaterThan(before + 1e-5);
+  };
+
+  // Nobody is called without asking: one turns the microphone on, and the other is told.
+  await expect(inside.locator("#mic")).toHaveAttribute("data-call", "off");
+  await inside.getByRole("button", { name: "Microphone" }).click();
+  await expect(inside.locator("#mic")).toHaveAttribute("data-call", "waiting");
+  await expect(outside.locator("#toast")).toContainText("Your partner is ready to talk");
+  await outside.getByRole("button", { name: "Microphone" }).click();
+  await isInCall(inside);
+  await isInCall(outside);
+
+  // A microphone that is off sends nothing, and the partner can see why it is quiet.
+  await inside.getByRole("button", { name: "Microphone" }).click();
+  await expect(inside.locator("#mic")).toHaveAttribute("aria-pressed", "false");
+  await outside.getByRole("button", { name: "How to play" }).click();
+  await expect(outside.locator("#call-status")).toHaveText("You are connected. Your partner's microphone is off.");
+  await outside.waitForTimeout(500); // for what was on its way
+  const silence = await played(outside);
+  await outside.waitForTimeout(2500);
+  expect((await played(outside)) - silence).toBeLessThan(1e-6);
+  await outside.getByRole("button", { name: "Back to the heist" }).click();
+  await inside.getByRole("button", { name: "Microphone" }).click();
+
+  // The voices do not go through the server, so they are there while the heist stands still.
+  await agent.goOffline();
+  await expect(outside.getByRole("heading", { name: "Your partner's connection is gone" })).toBeVisible();
+  await isInCall(inside);
+  await isInCall(outside);
+  agent.goOnline();
+  await expect(outside.locator("#sheet")).toBeHidden();
+
+  // A page that is loaded again joins the call by itself.
+  await outside.reload({ waitUntil: "commit" });
+  await isInCall(outside);
+  await isInCall(inside);
+
+  // Who hangs up is out of it, and the other waits.
+  await outside.getByRole("button", { name: "How to play" }).click();
+  await outside.getByRole("button", { name: "Hang up" }).click();
+  await expect(outside.locator("#mic")).toHaveAttribute("data-call", "off");
+  await expect(inside.locator("#mic")).toHaveAttribute("data-call", "waiting");
 });

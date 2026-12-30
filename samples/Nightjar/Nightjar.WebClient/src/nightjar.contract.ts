@@ -32,6 +32,46 @@ export interface BriefingEvent {
   ready: string[];
 }
 
+/** A STUN or TURN server, in the shape a browser's RTCPeerConnection takes. */
+export interface CallServer {
+  /** Its address, such as stun:play.example.com. */
+  urls: string;
+  /** Who asks, for a TURN server. */
+  username?: string | null;
+  /** The password for that, which holds for some hours. */
+  credential?: string | null;
+}
+
+/** What one browser tells the other to set up their call. It has one of the last three. */
+export interface CallSignal {
+  /** The end of the call it comes from. */
+  from: string;
+  /** The end of the call it is for. */
+  to: string;
+  /** How the agent's browser would like to talk, as SDP. */
+  offer?: string | null;
+  /** What the hacker's browser says to that, as SDP. */
+  answer?: string | null;
+  /** An address at which the sender may be reached. */
+  candidate?: string | null;
+}
+
+/** One end of a voice call. */
+export interface CallView {
+  /** Made up by the browser, and another one each time it starts again. A call is between two of these. */
+  id: string;
+  /** Whether the partner hears nothing because the microphone is off, or there is none. */
+  muted: boolean;
+}
+
+/** Who is ready for a voice call. When both are, their browsers call each other. */
+export interface CallsView {
+  /** The agent's end of the call, or null. */
+  agent?: CallView | null;
+  /** The hacker's end of the call, or null. */
+  hacker?: CallView | null;
+}
+
 /** How the camera turns: at time t in seconds it points to Middle + Swing * sin(Rate * t + Phase). */
 export interface CameraView {
   /** The middle of its turn. */
@@ -162,6 +202,8 @@ export interface HeistView {
   desk?: DeskView | null;
   /** The sides that are ready to begin, while the two read how to play. Else null. */
   ready?: string[] | null;
+  /** Who is ready for a voice call. */
+  calls?: CallsView | null;
 }
 
 /** A line of the note: the digit a symbol stands for tonight. */
@@ -245,6 +287,20 @@ export interface SwitchedEvent {
   at: number;
 }
 
+/** The payload of talk. */
+export interface TalkRequest {
+  /** The browser's end of the call, up to 64 characters, or null to leave the call. */
+  id?: string | null;
+  /** Whether the microphone is off, or there is none. */
+  muted: boolean;
+}
+
+/** The answer to talk. */
+export interface TalkResult {
+  /** Servers that help two browsers in different networks find each other. Often none. */
+  servers: CallServer[];
+}
+
 /** What the heist's clock reads. */
 export interface TimeResult {
   /** Milliseconds of play since the heist began. */
@@ -304,6 +360,10 @@ export interface NightjarRoom {
     "retry": { data: void; result: void };
     /** Reads the heist's clock. A browser asks now and then, and sets its own by the quickest answer. */
     "time": { data: void; result: TimeResult };
+    /** Says that the player's browser is ready for a voice call, that its microphone is on or off, or that it has left the call. The voices do not come this way: they go from browser to browser. The answer has the servers that help the two find each other. */
+    "talk": { data: TalkRequest; result: TalkResult };
+    /** Passes something to the partner's browser that the two need for their call. It is lost without an error when one of them has started another call meanwhile. */
+    "signal": { data: CallSignal; result: void };
   };
   events: {
     /** Everything the player can know, from the start: sent when the heist begins, begins again, or goes on after a pause. Each player gets their own. */
@@ -332,6 +392,10 @@ export interface NightjarRoom {
     "over": OverEvent;
     /** A player's connection is gone and the heist stands still. It goes on, with a scene, when they are back. */
     "paused": PausedEvent;
+    /** A player is ready for a voice call, left it, or turned the microphone on or off. */
+    "calls": CallsView;
+    /** The partner's browser sent this for the voice call. For that one player. */
+    "signalled": CallSignal;
   };
 }
 

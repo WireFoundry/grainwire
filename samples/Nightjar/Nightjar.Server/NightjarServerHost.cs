@@ -1,5 +1,6 @@
 ﻿using GrainWire;
 using GrainWire.Server;
+using NightjarSample.Server.Heist;
 
 namespace NightjarSample.Server;
 
@@ -33,6 +34,9 @@ public static class NightjarServerHost
                 room.GracePeriod = TimeSpan.FromSeconds(config.GetValue("Nightjar:GraceSeconds", 60));
             }));
         });
+
+        builder.Services.AddSingleton(new CallServers(
+            config["Nightjar:Stun"], config["Nightjar:Turn"], config["Nightjar:TurnSecret"]));
 
         // Before the gateway, which otherwise brings its own for development, where a player is who they say they are.
         builder.Services.AddSingleton<IConnectionAuthenticator, SeatAuthenticator>();
