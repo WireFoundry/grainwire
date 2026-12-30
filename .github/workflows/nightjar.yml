@@ -1,0 +1,71 @@
+name: Heist game
+
+# Builds the image of the heist sample (samples/Nightjar/Dockerfile) and starts it. From main it is also published as
+# ghcr.io/wirefoundry/nightjar, once the repository variable PUBLISH_GAME is "true" (samples/Nightjar/README.md says how
+# a server runs it). A change to the packages alone does not start this: run the workflow by hand for it.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'samples/Nightjar/**'
+      - '!samples/Nightjar/README.md'
+      - '.github/workflows/nightjar.yml'
+  pull_request:
+    paths:
+      - 'samples/Nightjar/**'
+      - '!samples/Nightjar/README.md'
+      - '.github/workflows/nightjar.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One after the other, so that an older image is never published over a newer one.
+concurrency: nightjar-${{ github.ref }}
+
+env:
+  IMAGE: ghcr.io/wirefoundry/nightjar
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: >-
+          docker build -f samples/Nightjar/Dockerfile
+          --label org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          --label org.opencontainers.image.revision=${{ github.sha }}
+          -t $IMAGE:latest -t $IMAGE:${{ github.sha }} .
+      - name: Start it as a server does, and ask for the page
+        run: |
+          docker compose -f samples/Nightjar/deploy/compose.yaml up -d --pull never game
+          curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:5500/ | grep -q '<title>'
+      - if: failure()
+        run: docker compose -f samples/Nightjar/deploy/compose.yaml logs
+      - if: github.ref == 'refs/heads/main' && vars.PUBLISH_GAME == 'true'
+        run: docker save $IMAGE:latest $IMAGE:${{ github.sha }} | gzip > nightjar.tar.gz
+      - if: github.ref == 'refs/heads/main' && vars.PUBLISH_GAME == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nightjar-image
+          path: nightjar.tar.gz
+          compression-level: 0
+          retention-days: 1
+
+  # A job of its own, so that nothing a pull request builds or runs has a token that may write packages.
+  publish:
+    if: github.ref == 'refs/heads/main' && vars.PUBLISH_GAME == 'true'
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: nightjar-image
+      - run: |
+          docker load --input nightjar.tar.gz
+          echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push --all-tags $IMAGE
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -15,13 +15,16 @@ namespace NightjarSample.Server.Heist;
 /// </remarks>
 [RoomType("nightjar")]
 [ImplementsContract(typeof(INightjarRoom))]
-public sealed partial class NightjarRoom(CallServers servers) : RoomGrain<NightjarState>
+public sealed partial class NightjarRoom(HeistPlaces places, CallServers servers) : RoomGrain<NightjarState>
 {
     private const string Next = "next";
     private const int LongestCallId = 64;
 
     // A browser's description of a call with nothing but one voice has 1,000 to 3,000 characters.
     private const int LongestSignal = 16_000;
+
+    // Not in the state: the place belongs to this grain in memory, and is given back when the grain goes.
+    private bool _hasPlace;
 
     /// <summary>Walks the agent to a place.</summary>
     [OnMessage("go", Roles = Sides.Agent)]
@@ -190,8 +193,26 @@ public sealed partial class NightjarRoom(CallServers servers) : RoomGrain<Nightj
             return Task.FromResult(CreateResult.Deny("A side is \"agent\" or \"hacker\"."));
         }
 
+        _hasPlace = _hasPlace || places.TryTake();
+        if (!_hasPlace)
+        {
+            return Task.FromResult(CreateResult.Deny("There are as many heists as the server takes. Try again in a few minutes."));
+        }
+
         State.CreatorSide = side;
         return Task.FromResult(CreateResult.Allow());
+    }
+
+    /// <summary>The heist is gone from memory, and its place is free.</summary>
+    public override Task OnDeactivateAsync(DeactivationReason reason, CancellationToken cancellationToken)
+    {
+        if (_hasPlace)
+        {
+            _hasPlace = false;
+            places.Leave();
+        }
+
+        return base.OnDeactivateAsync(reason, cancellationToken);
     }
 
     /// <summary>Gives a player the free side. When it is the second, the two read how to play.</summary>

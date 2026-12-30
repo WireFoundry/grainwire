@@ -35,12 +35,31 @@ public static class NightjarServerHost
             }));
         });
 
+        int maxConnections = config.GetValue("Nightjar:MaxConnections", 1000);
+        builder.Services.AddSingleton(new HeistPlaces(config.GetValue("Nightjar:MaxHeists", 500)));
         builder.Services.AddSingleton(new CallServers(
             config["Nightjar:Stun"], config["Nightjar:Turn"], config["Nightjar:TurnSecret"]));
 
         // Before the gateway, which otherwise brings its own for development, where a player is who they say they are.
         builder.Services.AddSingleton<IConnectionAuthenticator, SeatAuthenticator>();
-        builder.Services.AddGrainWireGateway();
+        builder.Services.AddGrainWireGateway(gateway =>
+        {
+            // The page is in one heist at a time.
+            gateway.MaxRoomsPerConnection = 1;
+
+            // Anyone can make up a secret, so the limits for each player hold nobody back: these two are for all of them
+            // together. A new player who finds the server full is told so, and those who play are not disturbed.
+            gateway.MaxConnections = maxConnections;
+            gateway.MaxTotalOutgoingBytes = config.GetValue("Nightjar:MaxTotalOutgoingBytes", 64L * 1024 * 1024);
+        });
+
+        int perAddress = config.GetValue("Nightjar:MaxConnectionsPerAddress", 50);
+        ArgumentOutOfRangeException.ThrowIfLessThan(perAddress, 1, "Nightjar:MaxConnectionsPerAddress");
+        builder.Services.AddRateLimiter(limiter =>
+        {
+            limiter.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+            limiter.GlobalLimiter = ConnectionLimits.Create(maxConnections, perAddress);
+        });
 
         WebApplication app = builder.Build();
 
@@ -53,7 +72,8 @@ public static class NightjarServerHost
         {
             OnPrepareResponse = file => file.Context.Response.Headers.CacheControl = "no-cache",
         });
-        app.MapGrainWire();
+        app.UseRateLimiter();
+        app.MapGrainWire(endpoint => endpoint.WithMetadata(ConnectionLimits.Applies));
         if (!app.Environment.WebRootFileProvider.GetFileInfo("index.html").Exists)
         {
             // A fresh clone has no page yet, and an empty browser window does not say so.

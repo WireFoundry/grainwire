@@ -11,7 +11,7 @@ namespace GrainWire.Tests;
 /// Runs the heist sample's server in this process, on fresh ports and in Production, which its authenticator is made
 /// for. A player whose connection is gone is waited for three seconds, so that a test can see a heist end.
 /// </summary>
-public sealed class NightjarServerFixture : IAsyncLifetime
+public class NightjarServerFixture : IAsyncLifetime
 {
     /// <summary>What the server shares with the TURN server, which does not exist here.</summary>
     public const string TurnSecret = "a secret of the two servers";
@@ -27,7 +27,7 @@ public sealed class NightjarServerFixture : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
-        _app = NightjarServerHost.Build(["--environment", Environments.Production], builder =>
+        _app = NightjarServerHost.Build(["--environment", Environments.Production, .. Arguments], builder =>
         {
             builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
@@ -39,10 +39,19 @@ public sealed class NightjarServerFixture : IAsyncLifetime
                 ["Nightjar:Turn"] = "turn:voice.example.com",
                 ["Nightjar:TurnSecret"] = TurnSecret,
             });
+            Configure(builder);
             builder.Logging.ClearProviders();
             builder.Logging.SetMinimumLevel(LogLevel.Error);
         });
         await _app.StartAsync();
+    }
+
+    /// <summary>The arguments a test class starts the server with, for what is read before <see cref="Configure"/>.</summary>
+    protected virtual string[] Arguments => [];
+
+    /// <summary>What a test class changes about the server.</summary>
+    protected virtual void Configure(WebApplicationBuilder builder)
+    {
     }
 
     public async Task DisposeAsync()

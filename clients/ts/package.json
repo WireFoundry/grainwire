@@ -1,6 +1,6 @@
 {
   "name": "@grainwire/client",
-  "version": "0.1.0-preview.3",
+  "version": "0.1.0-preview.4",
   "description": "Browser client for GrainWire: real-time rooms over MQTT, backed by Orleans grains.",
   "license": "MIT",
   "author": "Mohsen Esmailpour",
