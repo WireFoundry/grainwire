@@ -142,6 +142,7 @@ $("#mute").addEventListener("click", () => {
 
 let shownCall = voice.state;
 let partnerWasReady = false;
+let wasBlocked = false;
 /** Puts the microphone's button, and the lines about the call where they are on the page, in step with the call. */
 function showCall(): void {
   const { state, status, offer } = voice;
@@ -160,16 +161,35 @@ function showCall(): void {
     if (line.textContent !== status) line.textContent = status;
   }
 
+  showCallBar();
+
   // During the heist nobody reads the lines on the sheet.
   const news =
     (state === "on" && shownCall !== "on") ||
+    (voice.isBlocked && !wasBlocked) ||
     (state === "failed" && shownCall !== "failed") ||
     (state === "off" && voice.isPossible && voice.partnerIsReady && !partnerWasReady);
   if (news && heist.hasBegun) toast(state === "off" ? `${status} Press the microphone to join.` : status, 5);
   shownCall = state;
   partnerWasReady = voice.partnerIsReady;
+  wasBlocked = voice.isBlocked;
 }
 $("#mic").addEventListener("click", () => voice.press());
+
+/**
+ * Who is in the call can always turn the microphone off and hang up. While the button beside the tip is away, this bar over
+ * everything else is there for it: the voices go on when the server is gone or the heist stands still.
+ */
+function showCallBar(): void {
+  const bar = $("#call-bar");
+  bar.hidden = voice.state === "off" || !$("#coach").hidden;
+  body.classList.toggle("in-call", !bar.hidden);
+  const mute = $("#call-mute");
+  mute.hidden = !voice.canMute;
+  mute.textContent = voice.isOpen ? "Mute" : "Unmute";
+}
+$("#call-mute").addEventListener("click", () => voice.mute());
+$("#hang-up").addEventListener("click", () => voice.turnOff());
 
 let measured = 0;
 /** Shows on both screens who speaks: ten times a second is enough for that. */
@@ -422,6 +442,7 @@ function show(event = ""): void {
   const status = document.querySelector("#partner");
   if (status && status.textContent !== partner()) status.textContent = partner();
   $("#coach").hidden = (view.stage !== "playing" && view.stage !== "escape") || !!next || !side;
+  showCallBar();
   if (side === "agent") hand.show(view);
   museum.dress(heist.hasBegun ? view.hands : onShow);
   if (side === "hacker") desk.sync(view, clock.time, event);
@@ -435,11 +456,7 @@ sheet.addEventListener("click", (e) => {
   if (target.id === "read") read(false);
   if (target.id === "again") tell((r) => r.request("again"));
   if (target.id === "retry") tell((r) => r.request("retry"));
-  if (target.id === "call") {
-    if (voice.offer === "leave") voice.turnOff();
-    else void voice.turnOn();
-  }
-
+  if (target.id === "call") void voice.turnOn();
   if (target.id === "copy") void copyLink(target);
 });
 sheet.addEventListener("input", (e) => {

@@ -936,6 +936,36 @@ body:not([data-screen="hacker"]) #hacker {
   display: none;
 }
 
+/* Over the sheet and the introduction, for as long as the microphone's button beside the tip is away. */
+#call-bar {
+  position: fixed;
+  top: 10px;
+  right: 12px;
+  z-index: 5;
+  display: flex;
+  gap: 8px;
+}
+
+#call-bar[hidden],
+#call-bar [hidden] {
+  display: none;
+}
+
+#call-bar button {
+  height: 44px;
+  padding: 0 16px;
+}
+
+/* The alarm's words are at the top. */
+.alarm #call-bar {
+  top: auto;
+  bottom: 12px;
+}
+
+.in-call #sheet {
+  padding-top: 64px;
+}
+
 #mute[aria-pressed="false"] .on,
 #mute[aria-pressed="true"] .off {
   display: none;

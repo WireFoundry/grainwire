@@ -113,9 +113,10 @@ behind a tab.
 ## Voice
 
 "Talk through the page", or the button with the microphone during the heist, asks for the microphone and joins the call.
-Nobody is in it without having pressed it. The same button then turns the microphone off and on, "Hang up" under How to
-play leaves the call, and leaving the heist does too. Who has no microphone can still listen. A light under the
-microphone shows how loud each of the two is.
+Nobody is in it without having pressed it. The same button then turns the microphone off and on. "Hang up" is at the top
+while How to play or another sheet is open, and leaving the heist leaves the call too. Both work while the server is away.
+A microphone that was turned off stays off, also when the page is loaded again, until the player turns it on. Who has no
+microphone can still listen. A light under the microphone shows how loud each of the two is.
 
 The call is WebRTC, encrypted from browser to browser. The room only introduces them
 ([`voice.ts`](Nightjar.WebClient/src/voice.ts), `talk` and `signal` in the contract), so the call goes on while one of
@@ -140,6 +141,9 @@ It prints an address that ends in `trycloudflare.com`. Open the game there, on b
 that the link has that address. Whoever knows the address can reach your server, and what the page and the server tell
 each other passes through Cloudflare. The voices do not. It is meant for trying things out:
 [Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/).
+
+If the browser does not find the address, ask another name server for it: `dig +short <name>.trycloudflare.com @1.1.1.1`.
+When that one knows it, set `1.1.1.1` as the DNS server on both devices, or try it from a mobile network.
 
 ### Between two networks
 

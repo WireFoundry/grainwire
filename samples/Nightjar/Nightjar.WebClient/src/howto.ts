@@ -110,7 +110,7 @@ export const howItWorks = () =>
 export const call = `<div class="call"><button class="plain" id="call" hidden></button><i class="ear" data-level="mine" aria-hidden="true"></i><p id="call-status" role="status"></p></div>`;
 
 /** What the button for the call says. */
-export const callButton = { join: "Talk through the page", retry: "Try again", leave: "Hang up" };
+export const callButton = { join: "Talk through the page", retry: "Try again" };
 
 /** What a player can set: how loud it is, and how much the graphics card has to do. */
 export const settings = `<div class="settings">

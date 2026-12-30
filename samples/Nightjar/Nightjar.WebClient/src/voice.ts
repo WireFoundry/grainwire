@@ -22,8 +22,10 @@ const PATIENCE = 15_000;
 const GRACE = 5_000;
 /** How often the agent's browser starts again by itself. */
 const TRIES = 3;
-/** The heist this tab talks in, so that a reload does not end the call. */
+/** The heist this tab talks in, and "muted" after it, so that a reload neither ends the call nor opens the microphone. */
 const KEPT = "nightjar.voice";
+/** The ends of the call this tab has left: the room may not have heard of it before the page was loaded again. */
+const LEFT = "nightjar.voice.left";
 
 const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
 
@@ -33,7 +35,7 @@ interface Link {
   theirs: string;
   pc: RTCPeerConnection;
   timer: ReturnType<typeof setTimeout>;
-  /** It came to nothing, and nobody starts another one by themselves. */
+  /** It came to nothing and is closed, and nobody starts another one by themselves. */
   dead: boolean;
 }
 
@@ -56,7 +58,10 @@ export function createVoice(changed: () => void) {
   let mic: MediaStream | undefined;
   let trouble: Trouble | undefined = navigator.mediaDevices ? undefined : "insecure";
   let muted = false;
-  let asking = false;
+  /** The question for the microphone that is open now. An answer to an older one is of no use any more. */
+  let asking: object | undefined;
+  /** Whether the browser does not play the partner's voice before the player has clicked something. */
+  let blocked = false;
   let link: Link | undefined;
   let tries = 0;
   let servers: RTCIceServer[] = [];
@@ -73,7 +78,7 @@ export function createVoice(changed: () => void) {
 
   /** Tells the room how this end of the call is. What is lost on the way is put right by the next snapshot. */
   async function announce(): Promise<void> {
-    if (!room) return;
+    if (!room || elsewhere) return; // the call is the other tab's now
     const answer = await room.request("talk", { id: mine ?? null, muted: silent() });
     servers = answer.servers.map(({ urls, username, credential }) => (username && credential ? { urls, username, credential } : { urls }));
   }
@@ -89,12 +94,17 @@ export function createVoice(changed: () => void) {
   }
 
   function hangUp(): void {
-    if (!link) return;
-    clearTimeout(link.timer);
-    link.pc.close();
+    if (link) close(link);
     link = undefined;
+  }
+
+  /** Nothing is heard over it from now on, whatever still arrives for it. */
+  function close({ timer, pc }: Link): void {
+    clearTimeout(timer);
+    pc.close();
     speaker.srcObject = null;
     hear.theirs = undefined;
+    blocked = false;
   }
 
   async function start(mine: string, theirs: string): Promise<void> {
@@ -105,13 +115,14 @@ export function createVoice(changed: () => void) {
       if (candidate?.candidate && link === here) void pass({ from: mine, to: theirs, candidate: candidate.candidate });
     };
     pc.ontrack = ({ track }) => {
+      if (link !== here || here.dead) return;
       const voice = new MediaStream([track]);
       speaker.srcObject = voice;
       hear.theirs = meter(voice);
       play();
     };
     pc.onconnectionstatechange = () => {
-      if (link !== here) return;
+      if (link !== here || here.dead) return;
       if (pc.connectionState === "connected") {
         clearTimeout(here.timer);
         tries = 0;
@@ -135,7 +146,9 @@ export function createVoice(changed: () => void) {
     if (link !== failed) return;
     clearTimeout(failed.timer);
     const giveUp = () => {
+      // An answer that comes too late must not open the microphone behind a page that says there is no call.
       failed.dead = true;
+      close(failed);
       changed();
     };
     if (side !== "agent") {
@@ -158,7 +171,7 @@ export function createVoice(changed: () => void) {
   }
 
   async function take({ from, to, offer, answer, candidate }: CallSignal): Promise<void> {
-    if (!link || link.mine !== to || link.theirs !== from) return; // for a call that is over
+    if (!link || link.dead || link.mine !== to || link.theirs !== from) return; // for a call that is over
     const { pc } = link;
     if (candidate) await pc.addIceCandidate({ candidate, sdpMLineIndex: 0 });
     if (answer) await pc.setRemoteDescription({ type: "answer", sdp: answer });
@@ -184,7 +197,19 @@ export function createVoice(changed: () => void) {
 
   /** A browser may not play a voice before the player has clicked something. Then `wake` tries again. */
   function play(): void {
-    if (speaker.srcObject) void speaker.play().catch(() => {});
+    const voice = speaker.srcObject;
+    const plays = (allowed: boolean) => {
+      if (speaker.srcObject !== voice || blocked === !allowed) return;
+      blocked = !allowed;
+      changed();
+    };
+    if (voice) {
+      speaker.play().then(
+        () => plays(true),
+        (error: unknown) => error instanceof DOMException && error.name === "NotAllowedError" && plays(false),
+      );
+    }
+
     if (meters?.state === "suspended") void meters.resume().catch(() => {});
   }
 
@@ -213,33 +238,39 @@ export function createVoice(changed: () => void) {
     inCall(false);
   }
 
-  /** Joins the call, or tries once more, also to get the microphone. */
-  async function turnOn(): Promise<void> {
+  /** Remembers the call for a reload. */
+  function keep(): void {
+    if (room) sessionStorage.setItem(KEPT, muted ? `${room.id} muted` : room.id);
+  }
+
+  /** Joins the call, or tries once more, also to get the microphone. Only the player opens one that was turned off. */
+  async function turnOn(quiet = !!mine && muted): Promise<void> {
     const at = room;
     if (!at || asking || trouble === "insecure") return;
     hangUp();
     release();
-    asking = true;
+    const question = (asking = {});
     changed();
     inCall(true);
     // Made at once, because a click allows it to run, and the question for the microphone may take long.
     const ears = new AudioContext();
     const got = await listen();
-    asking = false;
-    if (room !== at) {
-      // The player has left the heist while the browser asked.
+    if (asking !== question) {
+      // The player has hung up or left the heist while the browser asked.
       for (const track of got?.getTracks() ?? []) track.stop();
       void ears.close();
-      inCall(false);
       return;
     }
 
+    asking = undefined;
     mic = got;
     meters = ears;
-    muted = held = elsewhere = false;
+    muted = quiet;
+    held = elsewhere = false;
     if (mic) {
-      hear.mine = meter(mic);
       const [track] = mic.getAudioTracks();
+      track!.enabled = !muted;
+      hear.mine = meter(mic);
       track!.onended = () => {
         // Unplugged, or taken away in the browser's settings.
         if (mic !== got) return;
@@ -252,13 +283,14 @@ export function createVoice(changed: () => void) {
     }
 
     tries = 0;
-    sessionStorage.setItem(KEPT, at.id);
+    keep();
     renew();
   }
 
   function turnOff(): void {
     sessionStorage.removeItem(KEPT);
-    mine = undefined;
+    sessionStorage.setItem(LEFT, [...own].join(" "));
+    mine = asking = undefined;
     // Not when the room has heard of it: the server may be away.
     hangUp();
     release();
@@ -273,31 +305,40 @@ export function createVoice(changed: () => void) {
    */
   function stepOut(): void {
     sessionStorage.removeItem(KEPT);
-    mine = undefined;
+    mine = asking = undefined;
     held = false;
     elsewhere = true;
     hangUp();
     release();
   }
 
+  /** Turns the microphone off or on, which works without the server too. */
+  function mute(): void {
+    if (!mine || !mic) return;
+    muted = !muted;
+    for (const track of mic.getAudioTracks()) track.enabled = !muted;
+    keep();
+    next(announce);
+    changed();
+  }
+
   return {
-    turnOn,
+    turnOn: () => turnOn(),
     turnOff,
+    mute,
     wake: play,
 
     /** The microphone's button: joins the call, and from then on turns the microphone off and on. */
     press(): void {
-      if (!mine || !mic || this.state === "failed") return void turnOn();
-      muted = !muted;
-      for (const track of mic.getAudioTracks()) track.enabled = !muted;
-      next(announce);
-      changed();
+      if (!mine || !mic || this.state === "failed") void turnOn();
+      else mute();
     },
 
     /** Takes part in a heist. A tab that talked in it before it was loaded again does so at once. */
     follow(joined: TypedRoom<NightjarRoom>, as: Side): void {
       room = joined;
       side = as;
+      for (const id of sessionStorage.getItem(LEFT)?.split(" ") ?? []) own.add(id);
       const here = () => room === joined;
       const heard = (now: CallsView | null | undefined) => {
         calls = now;
@@ -324,14 +365,15 @@ export function createVoice(changed: () => void) {
         renew();
       });
       joined.on("signalled", (signal) => here() && next(() => take(signal)));
-      if (sessionStorage.getItem(KEPT) === joined.id) void turnOn();
+      const [kept, quiet] = sessionStorage.getItem(KEPT)?.split(" ") ?? [];
+      if (kept === joined.id) void turnOn(!!quiet);
     },
 
     /** Leaves the heist, and the call with it. */
     leave(): void {
       room = undefined;
       calls = undefined;
-      mine = undefined;
+      mine = asking = undefined;
       own.clear();
       held = elsewhere = false;
       hangUp();
@@ -349,6 +391,16 @@ export function createVoice(changed: () => void) {
     /** Whether the partner hears this player, as far as it is up to the microphone. */
     get isOpen(): boolean {
       return !!mine && !silent();
+    },
+
+    /** Whether there is a microphone to turn off and on. */
+    get canMute(): boolean {
+      return !!mine && !!mic;
+    },
+
+    /** Whether the partner's voice waits for the player to click something. */
+    get isBlocked(): boolean {
+      return blocked;
     },
 
     /** Whether this page can have a microphone at all. */
@@ -391,6 +443,7 @@ export function createVoice(changed: () => void) {
           return "Your browsers do not reach each other. Try again, or call each other on the phone.";
         case "on":
           return (
+            (blocked && "Your browser does not play your partner's voice yet. Click or tap anywhere to hear it.") ||
             deaf ||
             (muted
               ? "Your microphone is off."
@@ -402,10 +455,10 @@ export function createVoice(changed: () => void) {
     },
 
     /** What the button under the status does, or undefined for no button. */
-    get offer(): "join" | "retry" | "leave" | undefined {
+    get offer(): "join" | "retry" | undefined {
       const { state } = this;
       if (trouble === "insecure" || state === "asking") return undefined;
-      return state === "off" ? "join" : state === "failed" || trouble ? "retry" : "leave";
+      return state === "off" ? "join" : state === "failed" || trouble ? "retry" : undefined;
     },
   };
 }
