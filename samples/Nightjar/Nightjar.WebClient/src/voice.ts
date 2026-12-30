@@ -47,6 +47,12 @@ export function createVoice(changed: () => void) {
   let calls: CallsView | undefined | null;
   /** This browser's end of the call, while the player is in it. */
   let mine: string | undefined;
+  /** Every end this page has had in this heist. */
+  const own = new Set<string>();
+  /** Whether the room has said that this page has the player's end, since the player joined the call here. */
+  let held = false;
+  /** Whether another page of the same player has it now: a tab that was duplicated has the same seat. */
+  let elsewhere = false;
   let mic: MediaStream | undefined;
   let trouble: Trouble | undefined = navigator.mediaDevices ? undefined : "insecure";
   let muted = false;
@@ -140,7 +146,7 @@ export function createVoice(changed: () => void) {
   }
 
   function renew(): void {
-    mine = newId();
+    own.add((mine = newId()));
     next(announce);
     next(meet);
     changed();
@@ -230,7 +236,7 @@ export function createVoice(changed: () => void) {
 
     mic = got;
     meters = ears;
-    muted = false;
+    muted = held = elsewhere = false;
     if (mic) {
       hear.mine = meter(mic);
       const [track] = mic.getAudioTracks();
@@ -261,6 +267,19 @@ export function createVoice(changed: () => void) {
     changed();
   }
 
+  /**
+   * Leaves the call to another page of the same player, and does not tell the room: it knows. Two pages that both held on
+   * to it would take it from each other for ever.
+   */
+  function stepOut(): void {
+    sessionStorage.removeItem(KEPT);
+    mine = undefined;
+    held = false;
+    elsewhere = true;
+    hangUp();
+    release();
+  }
+
   return {
     turnOn,
     turnOff,
@@ -282,15 +301,20 @@ export function createVoice(changed: () => void) {
       const here = () => room === joined;
       const heard = (now: CallsView | null | undefined) => {
         calls = now;
+        const known = now?.[as]?.id;
+        if (known && own.has(known)) held = true;
+        else if (known && held) stepOut();
         next(meet);
         changed();
       };
       joined.onSnapshot((view) => {
         if (!here()) return;
-        const known = view.calls?.[as];
-        // Something was said while there was no connection, or this page is not the one that was in the call.
-        if ((known?.id ?? undefined) !== mine || (known && known.muted !== silent())) next(announce);
         heard(view.calls);
+        // Something was said while there was no connection. What another page of this player said is not for this one to
+        // change, except to take the call over once, when the player joins it here.
+        const known = view.calls?.[as];
+        const isOthers = known && !own.has(known.id);
+        if (isOthers ? mine : known?.id !== mine || (known && known.muted !== silent())) next(announce);
       });
       joined.on("calls", (now) => here() && heard(now));
       // The heist goes on after one of them was away, and their networks may be back as well.
@@ -308,6 +332,8 @@ export function createVoice(changed: () => void) {
       room = undefined;
       calls = undefined;
       mine = undefined;
+      own.clear();
+      held = elsewhere = false;
       hangUp();
       release();
     },
@@ -353,6 +379,7 @@ export function createVoice(changed: () => void) {
             : "";
       switch (this.state) {
         case "off":
+          if (elsewhere) return "You are in the call in another tab.";
           return partner() ? "Your partner is ready to talk through the page." : "Or call each other on the phone.";
         case "asking":
           return "Your browser asks whether this page may use the microphone.";

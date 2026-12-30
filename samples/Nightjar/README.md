@@ -153,6 +153,10 @@ else, so for that you name your own. [coturn](https://github.com/coturn/coturn) 
 | `Nightjar:Turn` | `turn:play.example.com` |
 | `Nightjar:TurnSecret` | The secret both servers know: `static-auth-secret` in coturn, with `use-auth-secret`. A player gets a password made from it, which holds for six hours. |
 
+Whoever makes a heist gets such a password, so the TURN server has to refuse what is not a call between two players. In
+coturn, deny the private, loopback and link-local addresses as peers (`denied-peer-ip`, `no-multicast-peers`), or it is a
+way into the network it stands in, and set `user-quota` and `total-quota`.
+
 Without them, and when nothing helps, the page says after a while that the two do not reach each other, and they can use the
 phone.
 

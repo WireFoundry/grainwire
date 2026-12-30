@@ -451,10 +451,14 @@ test("the two talk through the page, also when the server is away for one of the
   await expect(inside.locator("#mic")).toHaveAttribute("aria-pressed", "false");
   await outside.getByRole("button", { name: "How to play" }).click();
   await expect(outside.locator("#call-status")).toHaveText("You are connected. Your partner's microphone is off.");
-  await outside.waitForTimeout(500); // for what was on its way
-  const silence = await played(outside);
-  await outside.waitForTimeout(2500);
-  expect((await played(outside)) - silence).toBeLessThan(1e-6);
+  // Until two beeps in a row are missing. What was on its way may still be played before that.
+  await expect
+    .poll(async () => {
+      const before = await played(outside);
+      await outside.waitForTimeout(2500);
+      return (await played(outside)) - before;
+    })
+    .toBeLessThan(1e-6);
   await outside.getByRole("button", { name: "Back to the heist" }).click();
   await inside.getByRole("button", { name: "Microphone" }).click();
 
@@ -471,9 +475,23 @@ test("the two talk through the page, also when the server is away for one of the
   await isInCall(outside);
   await isInCall(inside);
 
+  // A tab that was duplicated has the same seat. It takes the call over, and the older one leaves it for good: if both held
+  // on to it, they would take it from each other for ever.
+  const kept = await inside.evaluate(() => Object.entries(sessionStorage));
+  const copy = await inside.context().newPage();
+  await copy.addInitScript((kept) => {
+    for (const [name, value] of kept) sessionStorage.setItem(name, value);
+  }, kept);
+  await copy.goto(inside.url(), { waitUntil: "commit" });
+  await expect(inside.locator("#mic")).toHaveAttribute("data-call", "off", { timeout: 60_000 });
+  await isInCall(copy);
+  await isInCall(outside);
+  await inside.getByRole("button", { name: "How to play" }).click();
+  await expect(inside.locator("#call-status")).toHaveText("You are in the call in another tab.");
+
   // Who hangs up is out of it, and the other waits.
   await outside.getByRole("button", { name: "How to play" }).click();
   await outside.getByRole("button", { name: "Hang up" }).click();
   await expect(outside.locator("#mic")).toHaveAttribute("data-call", "off");
-  await expect(inside.locator("#mic")).toHaveAttribute("data-call", "waiting");
+  await expect(copy.locator("#mic")).toHaveAttribute("data-call", "waiting");
 });
