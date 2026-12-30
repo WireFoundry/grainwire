@@ -580,6 +580,9 @@ test("the two talk through the page, and only the player opens a microphone that
   await button(outside, "Hang up").click();
   await expect(outside.locator("#mic")).toHaveAttribute("data-call", "off");
   await expect(copy.locator("#mic")).toHaveAttribute("data-call", "waiting");
+  await button(copy, "Microphone").click();
+  await button(copy, "How to play and settings").click();
+  await expect(copy.locator("#call-status")).toHaveText("Your microphone is off. Your partner has not joined the call yet.");
 });
 
 test("a player without a microphone can listen, hears the partner after a click, and can hang up", async ({ browser }) => {

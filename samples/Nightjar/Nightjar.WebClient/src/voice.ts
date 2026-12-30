@@ -343,8 +343,14 @@ export function createVoice(changed: () => void) {
       const heard = (now: CallsView | null | undefined) => {
         calls = now;
         const known = now?.[as]?.id;
-        if (known && own.has(known)) held = true;
-        else if (known && held) stepOut();
+        if (known && own.has(known)) {
+          held = true;
+          if (elsewhere) {
+            // Said by this page just before it left the call to the other tab, which has left it too now.
+            elsewhere = false;
+            next(announce);
+          }
+        } else if (known && held) stepOut();
         next(meet);
         changed();
       };
@@ -436,7 +442,7 @@ export function createVoice(changed: () => void) {
         case "asking":
           return "Your browser asks whether this page may use the microphone.";
         case "waiting":
-          return `${deaf || "Your microphone is on. "}Your partner has not joined the call yet.`;
+          return `${deaf || `Your microphone is ${muted ? "off" : "on"}. `}Your partner has not joined the call yet.`;
         case "connecting":
           return `${deaf}Connecting the two of you…`;
         case "failed":
